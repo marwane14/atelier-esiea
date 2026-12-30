@@ -1,15 +1,27 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import type { ProjectCounts, ProjectDetail, ProjectMember, ProjectSummary } from '@atelier/shared';
+import type {
+  ProjectCounts,
+  ProjectDetail,
+  ProjectMember,
+  ProjectSummary,
+  RseData,
+} from '@atelier/shared';
 import { db } from '../db';
 import { requireAuth, requireProjectMember } from '../auth/middleware';
+import { emitProjectEvent } from '../realtime';
 import { createProjectWithTemplate, generateInviteCode } from '../services/projectTemplate';
 import {
   exportProjectBundle,
   importProjectBundle,
   parseRseData,
   projectExportBundleSchema,
+  rseConstraintSchema,
+  rseKpiSchema,
 } from '../services/projectBackup';
+import linksRoutes from './links';
+import tasksRoutes from './tasks';
 
 const router = Router();
 router.use(requireAuth);
@@ -29,6 +41,31 @@ const updateProjectSchema = z.object({
   description: z.string().trim().max(1000).optional(),
   rseEnabled: z.boolean().optional(),
   journalEnabled: z.boolean().optional(),
+});
+
+const updateRseSchema = z.object({
+  problemStatement: z.string().max(4000).optional(),
+  oddIds: z.array(z.number().int().min(1).max(17)).optional(),
+  constraints: z
+    .array(
+      rseConstraintSchema.extend({
+        id: z.string().trim().optional(),
+        label: z.string().trim().min(1, 'Le libellé de la contrainte est requis.').max(160),
+        details: z.string().max(1000).default(''),
+      })
+    )
+    .optional(),
+  kpis: z
+    .array(
+      rseKpiSchema.extend({
+        id: z.string().trim().optional(),
+        label: z.string().trim().min(1, 'Le libellé du KPI est requis.').max(160),
+        target: z.string().max(160).default(''),
+        current: z.string().max(240).default(''),
+        unit: z.string().max(40).optional(),
+      })
+    )
+    .optional(),
 });
 
 function getProjectMembers(projectId: string): ProjectMember[] {
@@ -67,6 +104,8 @@ function getProjectCounts(projectId: string): ProjectCounts {
         (SELECT COUNT(*) FROM tasks WHERE project_id = ?) AS tasks_total,
         (SELECT COUNT(*) FROM tasks WHERE project_id = ? AND status = 'done') AS tasks_done,
         (SELECT COUNT(*) FROM tasks WHERE project_id = ? AND status = 'in_progress') AS tasks_in_progress,
+        (SELECT COALESCE(SUM(planned_minutes), 0) FROM tasks WHERE project_id = ?) AS planned_minutes_total,
+        (SELECT COALESCE(SUM(logged_minutes), 0) FROM tasks WHERE project_id = ?) AS logged_minutes_total,
         (SELECT COUNT(*) FROM folders WHERE project_id = ? AND scope = 'notes') AS note_folders,
         (SELECT COUNT(*) FROM notes WHERE project_id = ?) AS notes,
         (SELECT COUNT(*) FROM folders WHERE project_id = ? AND scope = 'boards') AS board_folders,
@@ -86,12 +125,16 @@ function getProjectCounts(projectId: string): ProjectCounts {
       projectId,
       projectId,
       projectId,
+      projectId,
+      projectId,
       projectId
     ) as {
     members: number;
     tasks_total: number;
     tasks_done: number;
     tasks_in_progress: number;
+    planned_minutes_total: number;
+    logged_minutes_total: number;
     note_folders: number;
     notes: number;
     board_folders: number;
@@ -106,6 +149,8 @@ function getProjectCounts(projectId: string): ProjectCounts {
     tasksTotal: Number(row.tasks_total),
     tasksDone: Number(row.tasks_done),
     tasksInProgress: Number(row.tasks_in_progress),
+    plannedMinutesTotal: Number(row.planned_minutes_total),
+    loggedMinutesTotal: Number(row.logged_minutes_total),
     noteFolders: Number(row.note_folders),
     notes: Number(row.notes),
     boardFolders: Number(row.board_folders),
@@ -252,6 +297,10 @@ router.post('/join', (req, res) => {
       `INSERT INTO project_members (project_id, user_id, role, joined_at)
        VALUES (?, ?, 'member', ?)`
     ).run(projectRow.id, req.user!.id, new Date().toISOString());
+    emitProjectEvent(projectRow.id, 'project:updated', {
+      actorUserId: req.user!.id,
+      reason: 'member_joined',
+    });
   }
 
   const project = getProjectDetail(projectRow.id, role);
@@ -317,7 +366,73 @@ router.patch('/:projectId', requireProjectMember, (req, res) => {
   ).run(nextName, nextDescription, nextRse, nextJournal, req.params.projectId);
 
   const project = getProjectDetail(req.params.projectId, req.projectRole!);
+  emitProjectEvent(req.params.projectId, 'project:updated', {
+    actorUserId: req.user!.id,
+    reason: 'settings',
+  });
   res.json({ project });
+});
+
+router.patch('/:projectId/rse', requireProjectMember, (req, res) => {
+  const parsed = updateRseSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Données RSE invalides.' });
+    return;
+  }
+
+  const currentRow = db
+    .prepare('SELECT rse_data_json FROM projects WHERE id = ?')
+    .get(req.params.projectId) as { rse_data_json: string } | undefined;
+
+  if (!currentRow) {
+    res.status(404).json({ error: 'Projet introuvable.' });
+    return;
+  }
+
+  const currentRse = parseRseData(currentRow.rse_data_json);
+  const nextRseData: RseData = {
+    problemStatement:
+      parsed.data.problemStatement !== undefined
+        ? parsed.data.problemStatement
+        : currentRse.problemStatement,
+    oddIds:
+      parsed.data.oddIds !== undefined
+        ? Array.from(new Set(parsed.data.oddIds)).sort((a, b) => a - b)
+        : currentRse.oddIds,
+    constraints:
+      parsed.data.constraints !== undefined
+        ? parsed.data.constraints.map((c) => ({
+            id: c.id && c.id.length > 0 ? c.id : crypto.randomUUID(),
+            category: c.category,
+            label: c.label,
+            details: c.details,
+            status: c.status,
+          }))
+        : currentRse.constraints,
+    kpis:
+      parsed.data.kpis !== undefined
+        ? parsed.data.kpis.map((k) => ({
+            id: k.id && k.id.length > 0 ? k.id : crypto.randomUUID(),
+            label: k.label,
+            target: k.target,
+            current: k.current,
+            unit: k.unit?.trim() || undefined,
+          }))
+        : currentRse.kpis,
+  };
+
+  db.prepare('UPDATE projects SET rse_data_json = ? WHERE id = ?').run(
+    JSON.stringify(nextRseData),
+    req.params.projectId
+  );
+
+  const project = getProjectDetail(req.params.projectId, req.projectRole!);
+  emitProjectEvent(req.params.projectId, 'project:updated', {
+    actorUserId: req.user!.id,
+    reason: 'rse',
+  });
+
+  res.json({ rseData: nextRseData, project });
 });
 
 router.delete('/:projectId', requireProjectMember, (req, res) => {
@@ -348,8 +463,16 @@ router.post('/:projectId/regenerate-invite', requireProjectMember, (req, res) =>
   const newCode = generateInviteCode(row.template_type === 'esiea_sprint' ? 'ESIEA' : 'ATEL');
   db.prepare('UPDATE projects SET invite_code = ? WHERE id = ?').run(newCode, req.params.projectId);
 
+  emitProjectEvent(req.params.projectId, 'project:updated', {
+    actorUserId: req.user!.id,
+    reason: 'invite_regenerated',
+  });
+
   res.json({ inviteCode: newCode });
 });
+
+router.use('/:projectId/links', linksRoutes);
+router.use('/:projectId/tasks', tasksRoutes);
 
 router.get('/:projectId/export-json', requireProjectMember, (req, res) => {
   const bundle = exportProjectBundle(req.params.projectId);

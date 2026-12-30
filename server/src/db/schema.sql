@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS pinned_links (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   url TEXT NOT NULL,
-  category TEXT NOT NULL CHECK (category IN ('figma', 'figjam', 'drive', 'other')),
+  category TEXT NOT NULL CHECK (category IN ('figma', 'figjam', 'drive', 'github', 'other')),
   position INTEGER NOT NULL DEFAULT 0
 );
 

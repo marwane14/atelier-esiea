@@ -9,7 +9,7 @@ import {
 import { db, runInTransaction } from '../db';
 import { generateInviteCode } from './projectTemplate';
 
-const rseConstraintSchema = z.object({
+export const rseConstraintSchema = z.object({
   id: z.string(),
   category: z.enum(['rgpd', 'sobriete', 'accessibilite', 'securite', 'autre']),
   label: z.string(),
@@ -17,7 +17,7 @@ const rseConstraintSchema = z.object({
   status: z.enum(['to_check', 'in_progress', 'validated']),
 });
 
-const rseKpiSchema = z.object({
+export const rseKpiSchema = z.object({
   id: z.string(),
   label: z.string(),
   target: z.string(),
@@ -25,7 +25,7 @@ const rseKpiSchema = z.object({
   unit: z.string().optional(),
 });
 
-const rseDataSchema = z.object({
+export const rseDataSchema = z.object({
   problemStatement: z.string().default(''),
   oddIds: z.array(z.number().int().min(1).max(17)).default([]),
   constraints: z.array(rseConstraintSchema).default([]),
@@ -59,7 +59,7 @@ export const projectExportBundleSchema = z.object({
       z.object({
         title: z.string(),
         url: z.string(),
-        category: z.enum(['figma', 'figjam', 'drive', 'other']),
+        category: z.enum(['figma', 'figjam', 'drive', 'github', 'other']),
         position: z.number().int().default(0),
       })
     )
@@ -207,7 +207,7 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
     .all(projectId) as Array<{
     title: string;
     url: string;
-    category: 'figma' | 'figjam' | 'drive' | 'other';
+    category: 'figma' | 'figjam' | 'drive' | 'github' | 'other';
     position: number;
   }>;
 

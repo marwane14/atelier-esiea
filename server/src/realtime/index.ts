@@ -1,30 +1,70 @@
 import type http from 'node:http';
 import { Server as SocketIOServer } from 'socket.io';
-import type { PresenceMember, User, WorkspaceTab } from '@atelier/shared';
+import type {
+  PresenceMember,
+  ProjectRealtimeEvent,
+  ProjectRealtimePayload,
+  User,
+  WorkspaceTab,
+} from '@atelier/shared';
 import { SERVER_CONFIG } from '../config';
 import { parseCookieValue, verifySessionToken } from '../auth/jwt';
 import { getProjectMemberRole, getUserById } from '../auth/middleware';
 
 interface SocketPresence extends PresenceMember {
   socketId: string;
+  updatedAt: number;
 }
 
 const VALID_TABS = new Set<WorkspaceTab>(['dashboard', 'calendar', 'notes', 'boards', 'journal']);
 
 // Map<projectId, Map<socketId, SocketPresence>>
 const projectPresence = new Map<string, Map<string, SocketPresence>>();
+let ioInstance: SocketIOServer | null = null;
+
+function sanitizeTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 80) : undefined;
+}
+
+function sanitizeId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 80) : undefined;
+}
 
 function getBroadcastList(projectId: string): PresenceMember[] {
   const roomMap = projectPresence.get(projectId);
   if (!roomMap) return [];
 
-  // Dédupliquer par userId (si un utilisateur a plusieurs onglets ouverts)
-  const byUser = new Map<string, PresenceMember>();
+  // Dédupliquer par userId en conservant l'onglet le plus récemment actif
+  const byUser = new Map<string, SocketPresence>();
   for (const entry of roomMap.values()) {
-    const { socketId: _s, ...member } = entry;
-    byUser.set(entry.userId, member);
+    const existing = byUser.get(entry.userId);
+    if (!existing || entry.updatedAt >= existing.updatedAt) {
+      byUser.set(entry.userId, entry);
+    }
   }
-  return Array.from(byUser.values());
+  return Array.from(byUser.values()).map(({ socketId: _s, updatedAt: _u, ...member }) => member);
+}
+
+/**
+ * Diffuse un événement temps réel à tous les membres connectés à la room du projet.
+ */
+export function emitProjectEvent(
+  projectId: string,
+  event: ProjectRealtimeEvent,
+  payload?: { actorUserId?: string; reason?: string }
+): void {
+  if (!ioInstance) return;
+  const message: ProjectRealtimePayload = {
+    projectId,
+    actorUserId: payload?.actorUserId,
+    reason: payload?.reason,
+    timestamp: new Date().toISOString(),
+  };
+  ioInstance.to(`project:${projectId}`).emit(event, message);
 }
 
 export function attachRealtime(httpServer: http.Server): SocketIOServer {
@@ -34,6 +74,7 @@ export function attachRealtime(httpServer: http.Server): SocketIOServer {
       ? { origin: SERVER_CONFIG.appOrigin, credentials: true }
       : { origin: true, credentials: true },
   });
+  ioInstance = io;
 
   // Authentification Socket.IO via le même cookie HttpOnly que l'API REST
   io.use((socket, next) => {
@@ -81,41 +122,52 @@ export function attachRealtime(httpServer: http.Server): SocketIOServer {
       activeProjectId = null;
     };
 
-    socket.on('project:join', (payload: { projectId?: string; activeTab?: WorkspaceTab }) => {
-      const projectId = payload?.projectId;
-      if (typeof projectId !== 'string' || projectId.length === 0) return;
+    socket.on(
+      'project:join',
+      (payload: {
+        projectId?: string;
+        activeTab?: WorkspaceTab;
+        activeItemTitle?: string;
+        activeTaskId?: string;
+      }) => {
+        const projectId = payload?.projectId;
+        if (typeof projectId !== 'string' || projectId.length === 0) return;
 
-      const role = getProjectMemberRole(projectId, user.id);
-      if (!role) {
-        socket.emit('project:error', { error: "Accès refusé à ce projet." });
-        return;
+        const role = getProjectMemberRole(projectId, user.id);
+        if (!role) {
+          socket.emit('project:error', { error: "Accès refusé à ce projet." });
+          return;
+        }
+
+        if (activeProjectId && activeProjectId !== projectId) {
+          leaveCurrentProject();
+        }
+
+        activeProjectId = projectId;
+        const roomName = `project:${projectId}`;
+        socket.join(roomName);
+
+        const roomMap = projectPresence.get(projectId) ?? new Map<string, SocketPresence>();
+        const tab: WorkspaceTab =
+          payload.activeTab && VALID_TABS.has(payload.activeTab) ? payload.activeTab : 'dashboard';
+
+        roomMap.set(socket.id, {
+          socketId: socket.id,
+          userId: user.id,
+          displayName: user.displayName,
+          avatarColor: user.avatarColor,
+          initials: user.initials,
+          activeTab: tab,
+          activeItemTitle: sanitizeTitle(payload.activeItemTitle),
+          activeTaskId: sanitizeId(payload.activeTaskId),
+          connectedAt: new Date().toISOString(),
+          updatedAt: Date.now(),
+        });
+        projectPresence.set(projectId, roomMap);
+
+        io.to(roomName).emit('presence:state', getBroadcastList(projectId));
       }
-
-      if (activeProjectId && activeProjectId !== projectId) {
-        leaveCurrentProject();
-      }
-
-      activeProjectId = projectId;
-      const roomName = `project:${projectId}`;
-      socket.join(roomName);
-
-      const roomMap = projectPresence.get(projectId) ?? new Map<string, SocketPresence>();
-      const tab: WorkspaceTab =
-        payload.activeTab && VALID_TABS.has(payload.activeTab) ? payload.activeTab : 'dashboard';
-
-      roomMap.set(socket.id, {
-        socketId: socket.id,
-        userId: user.id,
-        displayName: user.displayName,
-        avatarColor: user.avatarColor,
-        initials: user.initials,
-        activeTab: tab,
-        connectedAt: new Date().toISOString(),
-      });
-      projectPresence.set(projectId, roomMap);
-
-      io.to(roomName).emit('presence:state', getBroadcastList(projectId));
-    });
+    );
 
     socket.on('project:leave', () => {
       leaveCurrentProject();
@@ -123,7 +175,11 @@ export function attachRealtime(httpServer: http.Server): SocketIOServer {
 
     socket.on(
       'presence:update',
-      (payload: { activeTab?: WorkspaceTab; activeItemTitle?: string }) => {
+      (payload: {
+        activeTab?: WorkspaceTab;
+        activeItemTitle?: string;
+        activeTaskId?: string;
+      }) => {
         if (!activeProjectId) return;
         const roomMap = projectPresence.get(activeProjectId);
         const current = roomMap?.get(socket.id);
@@ -132,10 +188,9 @@ export function attachRealtime(httpServer: http.Server): SocketIOServer {
         if (payload.activeTab && VALID_TABS.has(payload.activeTab)) {
           current.activeTab = payload.activeTab;
         }
-        current.activeItemTitle =
-          typeof payload.activeItemTitle === 'string'
-            ? payload.activeItemTitle.slice(0, 80)
-            : undefined;
+        current.activeItemTitle = sanitizeTitle(payload.activeItemTitle);
+        current.activeTaskId = sanitizeId(payload.activeTaskId);
+        current.updatedAt = Date.now();
 
         io.to(`project:${activeProjectId}`).emit(
           'presence:state',

@@ -53,6 +53,40 @@ export function runInTransaction<T>(fn: () => T): T {
 }
 
 /**
+ * Migration idempotente : autorise la catégorie 'github' dans pinned_links
+ * pour les bases SQLite créées avant l'Étape 2.
+ */
+function ensurePinnedLinksSupportsGithub(): void {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pinned_links'")
+    .get() as { sql?: string } | undefined;
+
+  if (!row?.sql || row.sql.includes("'github'")) {
+    return;
+  }
+
+  runInTransaction(() => {
+    db.exec(`
+      CREATE TABLE pinned_links_new (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('figma', 'figjam', 'drive', 'github', 'other')),
+        position INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO pinned_links_new (id, project_id, title, url, category, position)
+      SELECT id, project_id, title, url, category, position FROM pinned_links;
+      DROP TABLE pinned_links;
+      ALTER TABLE pinned_links_new RENAME TO pinned_links;
+      CREATE INDEX IF NOT EXISTS idx_pinned_links_project ON pinned_links(project_id);
+    `);
+  });
+}
+
+ensurePinnedLinksSupportsGithub();
+
+/**
  * Crée une sauvegarde cohérente à chaud de la base SQLite avec VACUUM INTO.
  */
 export function backupDatabase(destinationPath: string): void {

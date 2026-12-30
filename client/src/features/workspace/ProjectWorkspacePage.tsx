@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   LayoutDashboard,
+  Pause,
   PenTool,
   RefreshCw,
   ScrollText,
@@ -15,13 +16,20 @@ import {
   Share2,
   Trash2,
 } from 'lucide-react';
-import type { ProjectDetail, WorkspaceTab } from '@atelier/shared';
+import type {
+  PinnedLink,
+  ProjectDetail,
+  ProjectRealtimePayload,
+  Task,
+  WorkspaceTab,
+} from '@atelier/shared';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePresence } from '@/contexts/PresenceContext';
 import { apiRequest } from '@/lib/api';
+import { formatElapsedSeconds, getTimerElapsedSeconds } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -41,6 +49,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Switch } from '@/components/ui/switch';
 import { MemberAvatar } from '@/components/ui/avatar';
 import { cn } from '@/lib/utils';
+import { DashboardTab } from './dashboard/DashboardTab';
+import { CalendarTasksTab } from './calendar/CalendarTasksTab';
 
 const TAB_LABELS: Record<WorkspaceTab, string> = {
   dashboard: "Vue d'ensemble",
@@ -54,32 +64,64 @@ export function ProjectWorkspacePage() {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { connected, onlineMembers, joinProject, leaveProject, updateActivity } = usePresence();
+  const { socket, connected, onlineMembers, joinProject, leaveProject, updateActivity } =
+    usePresence();
 
   const [project, setProject] = useState<ProjectDetail | null>(null);
+  const [links, setLinks] = useState<PinnedLink[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
+  const [pendingMemberFilter, setPendingMemberFilter] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadProject = useCallback(async () => {
     if (!projectId) return;
-    setError(null);
     try {
       const res = await apiRequest<{ project: ProjectDetail }>(`/api/projects/${projectId}`);
       setProject(res.project);
+      setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Projet introuvable.');
-    } finally {
-      setLoading(false);
+    }
+  }, [projectId]);
+
+  const loadLinks = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const res = await apiRequest<{ links: PinnedLink[] }>(`/api/projects/${projectId}/links`);
+      setLinks(res.links);
+    } catch {
+      // Erreur gérée silencieusement lors d'un rafraîchissement temps réel
+    }
+  }, [projectId]);
+
+  const loadTasks = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const res = await apiRequest<{ tasks: Task[] }>(`/api/projects/${projectId}/tasks`);
+      setTasks(res.tasks);
+    } catch {
+      // Erreur gérée silencieusement lors d'un rafraîchissement temps réel
     }
   }, [projectId]);
 
   useEffect(() => {
-    void loadProject();
-  }, [loadProject]);
+    if (!projectId) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    Promise.all([loadProject(), loadLinks(), loadTasks()]).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [projectId, loadProject, loadLinks, loadTasks]);
 
   // Abonnement présence temps réel Socket.IO
   useEffect(() => {
@@ -90,11 +132,85 @@ export function ProjectWorkspacePage() {
     };
   }, [projectId, project?.id, joinProject, leaveProject]);
 
-  // Diffusion du changement d'onglet actif
+  // Abonnement aux événements de synchronisation temps réel du projet
+  useEffect(() => {
+    if (!socket || !projectId) return;
+
+    const handleProjectUpdated = (payload: ProjectRealtimePayload) => {
+      if (payload.projectId !== projectId) return;
+      void loadProject();
+    };
+
+    const handleLinksUpdated = (payload: ProjectRealtimePayload) => {
+      if (payload.projectId !== projectId) return;
+      void loadLinks();
+      void loadProject();
+    };
+
+    const handleTasksOrTimersUpdated = (payload: ProjectRealtimePayload) => {
+      if (payload.projectId !== projectId) return;
+      void loadTasks();
+      void loadProject();
+    };
+
+    socket.on('project:updated', handleProjectUpdated);
+    socket.on('links:updated', handleLinksUpdated);
+    socket.on('tasks:updated', handleTasksOrTimersUpdated);
+    socket.on('timers:updated', handleTasksOrTimersUpdated);
+
+    return () => {
+      socket.off('project:updated', handleProjectUpdated);
+      socket.off('links:updated', handleLinksUpdated);
+      socket.off('tasks:updated', handleTasksOrTimersUpdated);
+      socket.off('timers:updated', handleTasksOrTimersUpdated);
+    };
+  }, [socket, projectId, loadProject, loadLinks, loadTasks]);
+
+  // Horloge unique (1s) activée uniquement lorsqu'au moins un chrono tourne
+  const hasAnyActiveTimer = useMemo(
+    () => tasks.some((t) => (t.activeTimers?.length ?? 0) > 0),
+    [tasks]
+  );
+
+  useEffect(() => {
+    if (!hasAnyActiveTimer) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasAnyActiveTimer]);
+
+  // Chrono actif de l'utilisateur courant
+  const myActiveTimerInfo = useMemo(() => {
+    if (!user?.id) return null;
+    for (const task of tasks) {
+      const entry = (task.activeTimers ?? []).find((t) => t.userId === user.id);
+      if (entry) {
+        return { task, entry };
+      }
+    }
+    return null;
+  }, [tasks, user?.id]);
+
+  // Diffusion enrichie de l'activité temps réel (onglet + chrono/tâche en cours)
   useEffect(() => {
     if (!projectId || !project) return;
-    updateActivity(activeTab);
-  }, [activeTab, projectId, project?.id, updateActivity]);
+    if (myActiveTimerInfo) {
+      updateActivity(
+        activeTab,
+        `Chrono : ${myActiveTimerInfo.task.title}`,
+        myActiveTimerInfo.task.id
+      );
+    } else {
+      updateActivity(activeTab);
+    }
+  }, [
+    activeTab,
+    projectId,
+    project?.id,
+    myActiveTimerInfo?.task.id,
+    myActiveTimerInfo?.task.title,
+    updateActivity,
+  ]);
 
   // Si l'onglet Journal est désactivé pendant qu'on y est, revenir au dashboard
   useEffect(() => {
@@ -133,6 +249,25 @@ export function ProjectWorkspacePage() {
     navigate('/', { replace: true });
   };
 
+  const handleStopMyActiveTimer = async () => {
+    if (!project || !myActiveTimerInfo) return;
+    await apiRequest(`/api/projects/${project.id}/tasks/${myActiveTimerInfo.task.id}/timer/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ entryId: myActiveTimerInfo.entry.id }),
+    });
+    void loadTasks();
+    void loadProject();
+  };
+
+  const handleJumpToMemberTasks = useCallback((memberId: string) => {
+    setPendingMemberFilter(memberId);
+    setActiveTab('calendar');
+  }, []);
+
+  const handleConsumeMemberFilter = useCallback(() => {
+    setPendingMemberFilter(null);
+  }, []);
+
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-ink-secondary">
@@ -153,11 +288,6 @@ export function ProjectWorkspacePage() {
   }
 
   const inviteLink = `${window.location.origin}/join/${project.inviteCode}`;
-  const onlineById = new Map(onlineMembers.map((m) => [m.userId, m]));
-  const progress =
-    project.counts.tasksTotal > 0
-      ? Math.round((project.counts.tasksDone / project.counts.tasksTotal) * 100)
-      : 0;
 
   const tabs: Array<{ id: WorkspaceTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: "Vue d'ensemble", icon: LayoutDashboard },
@@ -195,6 +325,36 @@ export function ProjectWorkspacePage() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Indicateur discret du chrono personnel actif */}
+            {myActiveTimerInfo && (
+              <div className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 pl-2.5 pr-1 py-0.5 text-xs text-emerald-900 md:flex">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('calendar')}
+                  className="flex items-center gap-1.5"
+                  title={`Aller à : ${myActiveTimerInfo.task.title}`}
+                >
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  <span className="max-w-[140px] truncate font-medium">
+                    {myActiveTimerInfo.task.title}
+                  </span>
+                  <span className="font-mono font-semibold">
+                    {formatElapsedSeconds(
+                      getTimerElapsedSeconds(myActiveTimerInfo.entry.startedAt, nowMs)
+                    )}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStopMyActiveTimer()}
+                  aria-label="Arrêter mon chronomètre"
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-emerald-800 hover:bg-emerald-200/70"
+                >
+                  <Pause className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
             {/* Pile d'avatars en ligne (temps réel) */}
             <div className="hidden items-center gap-2 pr-1 sm:flex">
               <div className="flex -space-x-2">
@@ -203,7 +363,7 @@ export function ProjectWorkspacePage() {
                     key={member.userId}
                     initials={member.initials}
                     color={member.avatarColor}
-                    name={`${member.displayName} — ${TAB_LABELS[member.activeTab]}`}
+                    name={`${member.displayName} — ${TAB_LABELS[member.activeTab]}${member.activeItemTitle ? ` (${member.activeItemTitle})` : ''}`}
                     size="sm"
                     online
                   />
@@ -358,134 +518,36 @@ export function ProjectWorkspacePage() {
       {/* Contenu principal */}
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
         {activeTab === 'dashboard' && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* Résumé & progression */}
-              <Card className="lg:col-span-2">
-                <CardHeader>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <CardTitle>Vue d’ensemble du projet</CardTitle>
-                      <CardDescription>
-                        {project.description ||
-                          'Socle Étape 1 opérationnel : authentification, templates, présence temps réel et sauvegarde JSON.'}
-                      </CardDescription>
-                    </div>
-                    <Badge variant="success">Socle prêt</Badge>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-6">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-ink-secondary">Progression globale</span>
-                      <span className="font-semibold text-ink">
-                        {project.counts.tasksDone} / {project.counts.tasksTotal} tâches ({progress}%)
-                      </span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
-                      <div
-                        className="h-full rounded-full bg-stone-800 transition-all"
-                        style={{ width: `${progress}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div className="rounded-md border border-line bg-canvas p-3">
-                      <p className="text-xs text-ink-muted">Créneaux</p>
-                      <p className="mt-1 text-xl font-semibold text-ink">
-                        {project.counts.tasksTotal}
-                      </p>
-                    </div>
-                    <div className="rounded-md border border-line bg-canvas p-3">
-                      <p className="text-xs text-ink-muted">Dossiers notes</p>
-                      <p className="mt-1 text-xl font-semibold text-ink">
-                        {project.counts.noteFolders}
-                      </p>
-                    </div>
-                    <div className="rounded-md border border-line bg-canvas p-3">
-                      <p className="text-xs text-ink-muted">Notes</p>
-                      <p className="mt-1 text-xl font-semibold text-ink">{project.counts.notes}</p>
-                    </div>
-                    <div className="rounded-md border border-line bg-canvas p-3">
-                      <p className="text-xs text-ink-muted">Tableaux blancs</p>
-                      <p className="mt-1 text-xl font-semibold text-ink">{project.counts.boards}</p>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    <Button asChild variant="outline" size="sm">
-                      <a href={`/api/projects/${project.id}/export-json`} download>
-                        <Download className="h-3.5 w-3.5" />
-                        Sauvegarder le projet (.json)
-                      </a>
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setSettingsOpen(true)}>
-                      <Settings className="h-3.5 w-3.5" />
-                      Configurer les modules
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Équipe & présence */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Équipe ({project.members.length})</CardTitle>
-                  <CardDescription>Présence en temps réel sur ce projet.</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {project.members.map((member) => {
-                    const live = onlineById.get(member.userId);
-                    const isSelf = user?.id === member.userId;
-                    return (
-                      <div key={member.userId} className="flex items-center justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <MemberAvatar
-                            initials={member.initials}
-                            color={member.avatarColor}
-                            name={member.displayName}
-                            size="sm"
-                            online={Boolean(live)}
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium text-ink">
-                              {member.displayName}
-                              {isSelf && (
-                                <span className="ml-1 text-xs font-normal text-ink-muted">
-                                  (vous)
-                                </span>
-                              )}
-                            </p>
-                            <p className="truncate text-xs text-ink-muted">
-                              {live
-                                ? `En ligne · ${TAB_LABELS[live.activeTab]}`
-                                : member.role === 'owner'
-                                  ? 'Créateur · hors ligne'
-                                  : 'Hors ligne'}
-                            </p>
-                          </div>
-                        </div>
-                        {member.role === 'owner' && <Badge variant="outline">Owner</Badge>}
-                      </div>
-                    );
-                  })}
-                </CardContent>
-              </Card>
-            </div>
-          </div>
+          <DashboardTab
+            project={project}
+            tasks={tasks}
+            links={links}
+            onlineMembers={onlineMembers}
+            currentUserId={user?.id}
+            nowMs={nowMs}
+            inviteLink={inviteLink}
+            onProjectUpdated={setProject}
+            onLinksChanged={setLinks}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onJumpToCalendar={() => setActiveTab('calendar')}
+            onJumpToMemberTasks={handleJumpToMemberTasks}
+          />
         )}
 
         {activeTab === 'calendar' && (
-          <StagePlaceholderCard
-            icon={CalendarDays}
-            title="Calendrier, Tâches & Suivi du temps"
-            stage="Étape 2"
-            description={
-              project.counts.tasksTotal > 0
-                ? `${project.counts.tasksTotal} créneaux horaires ont déjà été pré-remplis dans la base SQLite pour ce projet. L'interface interactive (statuts, filtres par membre et chronomètre temps réel) sera livrée à l'Étape 2.`
-                : "Aucune tâche pour l'instant. L'interface de planning, statuts, filtres et chronomètre sera livrée à l'Étape 2."
-            }
+          <CalendarTasksTab
+            projectId={project.id}
+            members={project.members}
+            onlineMembers={onlineMembers}
+            tasks={tasks}
+            currentUserId={user?.id}
+            nowMs={nowMs}
+            initialMemberFilter={pendingMemberFilter}
+            onConsumeInitialMemberFilter={handleConsumeMemberFilter}
+            onTasksChanged={() => {
+              void loadTasks();
+              void loadProject();
+            }}
           />
         )}
 

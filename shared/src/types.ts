@@ -1,7 +1,7 @@
 export type TemplateType = 'standard' | 'esiea_sprint';
 export type ProjectRole = 'owner' | 'member';
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
-export type LinkCategory = 'figma' | 'figjam' | 'drive' | 'other';
+export type LinkCategory = 'figma' | 'figjam' | 'drive' | 'github' | 'other';
 export type FolderScope = 'notes' | 'boards';
 export type AiOutcome = 'kept' | 'modified' | 'rejected';
 
@@ -57,6 +57,8 @@ export interface ProjectCounts {
   tasksTotal: number;
   tasksDone: number;
   tasksInProgress: number;
+  plannedMinutesTotal: number;
+  loggedMinutesTotal: number;
   noteFolders: number;
   notes: number;
   boardFolders: number;
@@ -108,13 +110,14 @@ export interface Task {
   loggedMinutes: number;
   position: number;
   assigneeIds: string[];
+  activeTimers?: TimeEntry[];
   updatedAt: string;
 }
 
 export interface TimeEntry {
   id: string;
   taskId: string;
-  userId: string;
+  userId: string | null;
   startedAt: string;
   endedAt: string | null;
   durationMinutes: number;
@@ -187,7 +190,21 @@ export interface PresenceMember {
   initials: string;
   activeTab: WorkspaceTab;
   activeItemTitle?: string;
+  activeTaskId?: string;
   connectedAt: string;
+}
+
+export type ProjectRealtimeEvent =
+  | 'project:updated'
+  | 'links:updated'
+  | 'tasks:updated'
+  | 'timers:updated';
+
+export interface ProjectRealtimePayload {
+  projectId: string;
+  actorUserId?: string;
+  reason?: string;
+  timestamp: string;
 }
 
 export interface ProjectExportBundle {

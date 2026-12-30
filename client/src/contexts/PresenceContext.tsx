@@ -3,13 +3,29 @@ import { io, type Socket } from 'socket.io-client';
 import type { PresenceMember, WorkspaceTab } from '@atelier/shared';
 import { useAuth } from './AuthContext';
 
+interface ActiveProjectState {
+  projectId: string;
+  activeTab: WorkspaceTab;
+  activeItemTitle?: string;
+  activeTaskId?: string;
+}
+
 interface PresenceContextValue {
   socket: Socket | null;
   connected: boolean;
   onlineMembers: PresenceMember[];
-  joinProject: (projectId: string, activeTab: WorkspaceTab) => void;
+  joinProject: (
+    projectId: string,
+    activeTab: WorkspaceTab,
+    activeItemTitle?: string,
+    activeTaskId?: string
+  ) => void;
   leaveProject: () => void;
-  updateActivity: (activeTab: WorkspaceTab, activeItemTitle?: string) => void;
+  updateActivity: (
+    activeTab: WorkspaceTab,
+    activeItemTitle?: string,
+    activeTaskId?: string
+  ) => void;
 }
 
 const PresenceContext = createContext<PresenceContextValue | null>(null);
@@ -19,7 +35,8 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
   const [onlineMembers, setOnlineMembers] = useState<PresenceMember[]>([]);
-  const activeProjectRef = useRef<{ projectId: string; activeTab: WorkspaceTab } | null>(null);
+  const activeProjectRef = useRef<ActiveProjectState | null>(null);
+  const lastEmittedActivityRef = useRef<string>('');
 
   useEffect(() => {
     if (!user) {
@@ -30,6 +47,7 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
       setConnected(false);
       setOnlineMembers([]);
       activeProjectRef.current = null;
+      lastEmittedActivityRef.current = '';
       return;
     }
 
@@ -68,28 +86,58 @@ export function PresenceProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id]);
 
   const joinProject = useCallback(
-    (projectId: string, activeTab: WorkspaceTab) => {
-      activeProjectRef.current = { projectId, activeTab };
-      socket?.emit('project:join', { projectId, activeTab });
+    (
+      projectId: string,
+      activeTab: WorkspaceTab,
+      activeItemTitle?: string,
+      activeTaskId?: string
+    ) => {
+      const state: ActiveProjectState = {
+        projectId,
+        activeTab,
+        activeItemTitle,
+        activeTaskId,
+      };
+      activeProjectRef.current = state;
+      lastEmittedActivityRef.current = JSON.stringify({
+        activeTab,
+        activeItemTitle: activeItemTitle ?? '',
+        activeTaskId: activeTaskId ?? '',
+      });
+      socket?.emit('project:join', state);
     },
     [socket]
   );
 
   const leaveProject = useCallback(() => {
     activeProjectRef.current = null;
+    lastEmittedActivityRef.current = '';
     setOnlineMembers([]);
     socket?.emit('project:leave');
   }, [socket]);
 
   const updateActivity = useCallback(
-    (activeTab: WorkspaceTab, activeItemTitle?: string) => {
+    (activeTab: WorkspaceTab, activeItemTitle?: string, activeTaskId?: string) => {
+      const signature = JSON.stringify({
+        activeTab,
+        activeItemTitle: activeItemTitle ?? '',
+        activeTaskId: activeTaskId ?? '',
+      });
+
       if (activeProjectRef.current) {
         activeProjectRef.current = {
           ...activeProjectRef.current,
           activeTab,
+          activeItemTitle,
+          activeTaskId,
         };
       }
-      socket?.emit('presence:update', { activeTab, activeItemTitle });
+
+      if (signature === lastEmittedActivityRef.current) {
+        return;
+      }
+      lastEmittedActivityRef.current = signature;
+      socket?.emit('presence:update', { activeTab, activeItemTitle, activeTaskId });
     },
     [socket]
   );
