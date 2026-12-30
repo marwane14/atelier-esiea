@@ -13,11 +13,26 @@ export function computeInitials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+let serverClockOffsetMs = 0;
+
+/**
+ * Calibre le décalage d'horloge entre le serveur et le navigateur
+ * (utile si la VM serveur ou un poste client a un décalage NTP/fuseau).
+ */
+export function syncServerClock(serverNowMs: number, clientMidpointMs: number): void {
+  if (!Number.isFinite(serverNowMs) || !Number.isFinite(clientMidpointMs)) return;
+  serverClockOffsetMs = Math.round(serverNowMs - clientMidpointMs);
+}
+
+export function getServerClockOffsetMs(): number {
+  return serverClockOffsetMs;
+}
+
 export function formatRelativeDate(isoDate: string): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) return '';
 
-  const diffMs = Date.now() - date.getTime();
+  const diffMs = Date.now() + serverClockOffsetMs - date.getTime();
   const diffMin = Math.floor(diffMs / 60000);
   if (diffMin < 1) return "À l'instant";
   if (diffMin < 60) return `Il y a ${diffMin} min`;
@@ -66,7 +81,7 @@ export function formatElapsedSeconds(totalSeconds: number): string {
 export function getTimerElapsedSeconds(startedAt: string, nowMs: number): number {
   const startMs = Date.parse(startedAt);
   if (!Number.isFinite(startMs)) return 0;
-  return Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  return Math.max(0, Math.floor((nowMs + serverClockOffsetMs - startMs) / 1000));
 }
 
 export function getTaskLiveLoggedMinutes(task: Task, nowMs: number): number {

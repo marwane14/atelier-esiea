@@ -1,3 +1,5 @@
+import { syncServerClock } from './utils';
+
 export class ApiError extends Error {
   status: number;
 
@@ -17,11 +19,21 @@ export async function apiRequest<T>(
     headers.set('Content-Type', 'application/json');
   }
 
+  const requestStartedAtMs = Date.now();
   const response = await fetch(path, {
     ...options,
     headers,
     credentials: 'include',
   });
+
+  const serverNowHeader = response.headers.get('x-server-now-ms');
+  if (serverNowHeader) {
+    const parsedServerNow = Number(serverNowHeader);
+    if (Number.isFinite(parsedServerNow)) {
+      const midpointMs = Math.round((requestStartedAtMs + Date.now()) / 2);
+      syncServerClock(parsedServerNow, midpointMs);
+    }
+  }
 
   if (response.status === 204) {
     return undefined as T;

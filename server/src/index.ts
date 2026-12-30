@@ -23,6 +23,12 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
+// Expose l'horloge UTC serveur pour éviter tout chronomètre bloqué en cas de décalage horaire/NTP VM
+app.use('/api', (_req, res, next) => {
+  res.setHeader('X-Server-Now-Ms', String(Date.now()));
+  next();
+});
+
 app.get('/api/health', (_req, res) => {
   try {
     db.prepare('SELECT 1 AS ok').get();
