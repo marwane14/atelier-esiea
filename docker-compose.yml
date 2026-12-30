@@ -1,0 +1,25 @@
+services:
+  atelier:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: atelier
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/data
+    volumes:
+      - ./data:/data
+    networks:
+      - cloudflared
+    # Décommentez uniquement si vous voulez tester localement sur la VM (reste fermé côté Protectli)
+    # ports:
+    #   - "127.0.0.1:3000:3000"
+
+networks:
+  cloudflared:
+    external: true
+    name: ${CLOUDFLARED_NETWORK:-cloudflared}
