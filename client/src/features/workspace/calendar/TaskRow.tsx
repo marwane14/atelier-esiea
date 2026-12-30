@@ -18,6 +18,7 @@ import {
   getTaskLiveLoggedMinutes,
   getTimerElapsedSeconds,
 } from '@/lib/utils';
+import { getTaskScheduleInfo } from '@/lib/scheduleStatus';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MemberAvatar } from '@/components/ui/avatar';
@@ -77,6 +78,7 @@ export function TaskRow({
   const myTimer = activeTimers.find((t) => t.userId === currentUserId);
   const liveLoggedMinutes = getTaskLiveLoggedMinutes(task, nowMs);
   const isOvertime = task.plannedMinutes > 0 && liveLoggedMinutes > task.plannedMinutes;
+  const schedule = getTaskScheduleInfo(task, nowMs);
 
   const handleCustomTimeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,8 +97,10 @@ export function TaskRow({
   return (
     <div
       className={cn(
-        'flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-canvas/60 lg:flex-row lg:items-center lg:gap-4',
-        myTimer && 'bg-emerald-50/40 hover:bg-emerald-50/60'
+        'flex flex-col gap-3 border-l-2 border-l-transparent px-4 py-3.5 transition-colors hover:bg-canvas/60 lg:flex-row lg:items-center lg:gap-4',
+        myTimer && 'bg-emerald-50/40 hover:bg-emerald-50/60',
+        schedule.pacing === 'late' && !myTimer && 'border-l-rose-400 bg-rose-50/20',
+        schedule.pacing === 'current' && 'border-l-stone-900 bg-stone-50/60'
       )}
     >
       {/* Horaire + Titre + Description */}
@@ -115,6 +119,25 @@ export function TaskRow({
             >
               {task.title}
             </span>
+
+            {schedule.pacing === 'late' && schedule.label && (
+              <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-700">
+                {schedule.label}
+              </span>
+            )}
+
+            {schedule.pacing === 'ahead' && schedule.label && (
+              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                {schedule.label}
+              </span>
+            )}
+
+            {schedule.pacing === 'current' && schedule.label && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-stone-300 bg-stone-100 px-2 py-0.5 text-[10px] font-medium text-stone-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                Maintenant · {schedule.label}
+              </span>
+            )}
 
             {/* Pastilles des membres avec un chrono actif sur cette tâche */}
             {activeTimers.map((timer) => {
@@ -139,6 +162,19 @@ export function TaskRow({
               {task.description}
             </p>
           )}
+
+          {schedule.temporal === 'current' &&
+            schedule.slotProgressPct !== undefined &&
+            task.status !== 'done' && (
+              <div className="pt-1">
+                <div className="h-1 w-full max-w-[260px] overflow-hidden rounded-full bg-stone-200">
+                  <div
+                    className="h-full rounded-full bg-rose-500 transition-all"
+                    style={{ width: `${schedule.slotProgressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
         </div>
       </div>
 

@@ -1,10 +1,10 @@
-import { CalendarDays, Pause, Play, Plus } from 'lucide-react';
+import { Fragment } from 'react';
+import { CalendarDays, Clock, Pause, Play, Plus } from 'lucide-react';
 import {
   formatFrenchFullDate,
   formatFrenchShortDay,
   getMonthGridDatesIso,
   getWeekDatesIso,
-  todayIsoDate,
   type ProjectMember,
   type Task,
   type TaskStatus,
@@ -16,6 +16,11 @@ import {
   getTaskLiveLoggedMinutes,
   getTimerElapsedSeconds,
 } from '@/lib/utils';
+import {
+  getCurrentLocalClock,
+  getNowCursorInsertIndex,
+  getTaskScheduleInfo,
+} from '@/lib/scheduleStatus';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
@@ -74,6 +79,30 @@ function extractPhaseSubtitle(tasks: Task[]): string | null {
   return null;
 }
 
+function NowCursorLine({
+  formattedTime,
+  compact = false,
+}: {
+  formattedTime: string;
+  compact?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        'relative flex items-center gap-1.5 select-none',
+        compact ? 'my-0.5 py-0.5' : 'bg-rose-50/50 px-4 py-1.5'
+      )}
+      aria-label={`Heure actuelle ${formattedTime}`}
+    >
+      <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500 ring-2 ring-rose-200" />
+      <span className="shrink-0 font-mono text-[10px] font-semibold text-rose-600">
+        {compact ? formattedTime : `Maintenant · ${formattedTime}`}
+      </span>
+      <span className="h-[1.5px] flex-1 bg-rose-400" />
+    </div>
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                VUE JOUR                                    */
 /* -------------------------------------------------------------------------- */
@@ -109,13 +138,16 @@ export function CalendarDayView({
   onEdit,
   onDelete,
 }: CalendarDayViewProps) {
-  const today = todayIsoDate();
-  const isToday = dateIso === today;
+  const clock = getCurrentLocalClock(nowMs);
+  const isToday = dateIso === clock.todayIso;
   const dayTasks = sortTasksByTime(tasks.filter((t) => t.taskDate === dateIso));
   const phase = extractPhaseSubtitle(dayTasks);
   const doneCount = dayTasks.filter((t) => t.status === 'done').length;
   const plannedTotal = dayTasks.reduce((acc, t) => acc + t.plannedMinutes, 0);
   const loggedTotal = dayTasks.reduce((acc, t) => acc + getTaskLiveLoggedMinutes(t, nowMs), 0);
+  const cursorIdx = isToday
+    ? getNowCursorInsertIndex(dayTasks, clock.currentMinutes)
+    : -1;
 
   return (
     <Card className="overflow-hidden">
@@ -124,7 +156,12 @@ export function CalendarDayView({
           <h2 className="text-sm font-semibold capitalize text-ink">
             {formatFrenchFullDate(dateIso)}
           </h2>
-          {isToday && <Badge variant="info">Aujourd’hui</Badge>}
+          {isToday && (
+            <Badge variant="info" className="gap-1 font-mono text-[10px]">
+              <Clock className="h-3 w-3" />
+              Aujourd’hui · {clock.formattedTime}
+            </Badge>
+          )}
           {phase && <Badge variant="outline">{phase}</Badge>}
           {dayTasks.length > 0 && (
             <span className="text-xs text-ink-muted">
@@ -158,22 +195,29 @@ export function CalendarDayView({
         </CardContent>
       ) : (
         <div className="divide-y divide-line">
-          {dayTasks.map((task) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              members={members}
-              currentUserId={currentUserId}
-              nowMs={nowMs}
-              onStatusChange={onStatusChange}
-              onToggleAssignee={onToggleAssignee}
-              onStartTimer={onStartTimer}
-              onStopTimer={onStopTimer}
-              onAddManualTime={onAddManualTime}
-              onEdit={onEdit}
-              onDelete={onDelete}
-            />
+          {dayTasks.map((task, idx) => (
+            <Fragment key={task.id}>
+              {isToday && cursorIdx === idx && (
+                <NowCursorLine formattedTime={clock.formattedTime} />
+              )}
+              <TaskRow
+                task={task}
+                members={members}
+                currentUserId={currentUserId}
+                nowMs={nowMs}
+                onStatusChange={onStatusChange}
+                onToggleAssignee={onToggleAssignee}
+                onStartTimer={onStartTimer}
+                onStopTimer={onStopTimer}
+                onAddManualTime={onAddManualTime}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
+            </Fragment>
           ))}
+          {isToday && cursorIdx === dayTasks.length && (
+            <NowCursorLine formattedTime={clock.formattedTime} />
+          )}
         </div>
       )}
     </Card>
@@ -213,7 +257,7 @@ export function CalendarWeekView({
   onCreateOnDate,
   onEdit,
 }: CalendarWeekViewProps) {
-  const today = todayIsoDate();
+  const clock = getCurrentLocalClock(nowMs);
   const membersById = new Map(members.map((m) => [m.userId, m]));
   const allWeekDates = getWeekDatesIso(anchorDate);
   const dates = workWeekOnly ? allWeekDates.slice(0, 5) : allWeekDates;
@@ -231,17 +275,20 @@ export function CalendarWeekView({
           )}
         >
           {dates.map((dateIso) => {
-            const isToday = dateIso === today;
+            const isToday = dateIso === clock.todayIso;
             const dayTasks = byDate.get(dateIso) ?? [];
             const phase = extractPhaseSubtitle(dayTasks);
             const doneCount = dayTasks.filter((t) => t.status === 'done').length;
+            const cursorIdx = isToday
+              ? getNowCursorInsertIndex(dayTasks, clock.currentMinutes)
+              : -1;
 
             return (
               <div
                 key={dateIso}
                 className={cn(
                   'flex min-h-[260px] flex-col',
-                  isToday && 'bg-stone-50/60'
+                  isToday && 'bg-stone-50/70'
                 )}
               >
                 {/* En-tête de colonne */}
@@ -262,7 +309,9 @@ export function CalendarWeekView({
                         {formatFrenchShortDay(dateIso)}
                       </span>
                       {isToday && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-stone-900" aria-label="Aujourd’hui" />
+                        <span className="rounded bg-rose-50 px-1 py-0.2 font-mono text-[10px] font-semibold text-rose-600">
+                          {clock.formattedTime}
+                        </span>
                       )}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-ink-muted">
@@ -287,109 +336,153 @@ export function CalendarWeekView({
                   </button>
                 </div>
 
-                {/* Toutes les tâches du jour (aucune troncature) */}
+                {/* Toutes les tâches du jour (aucune troncature) + curseur d'heure */}
                 <div className="flex flex-1 flex-col gap-2 p-2">
                   {dayTasks.length === 0 ? (
-                    <p className="py-4 text-center text-[11px] text-ink-muted">Libre</p>
+                    <>
+                      {isToday && <NowCursorLine formattedTime={clock.formattedTime} compact />}
+                      <p className="py-4 text-center text-[11px] text-ink-muted">Libre</p>
+                    </>
                   ) : (
-                    dayTasks.map((task) => {
-                      const activeTimers = task.activeTimers ?? [];
-                      const myTimer = activeTimers.find((t) => t.userId === currentUserId);
-                      const hasAnyTimer = activeTimers.length > 0;
+                    <>
+                      {dayTasks.map((task, idx) => {
+                        const activeTimers = task.activeTimers ?? [];
+                        const myTimer = activeTimers.find((t) => t.userId === currentUserId);
+                        const hasAnyTimer = activeTimers.length > 0;
+                        const schedule = getTaskScheduleInfo(task, nowMs);
 
-                      return (
-                        <div
-                          key={task.id}
-                          className={cn(
-                            'group rounded-md border p-2 text-left transition-colors',
-                            STATUS_CARD_STYLES[task.status],
-                            hasAnyTimer && 'border-emerald-300 bg-emerald-50/50'
-                          )}
-                        >
-                          <div className="flex items-start justify-between gap-1.5">
-                            <span className="font-mono text-[10px] text-ink-muted">
-                              {task.startTime}–{task.endTime}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => onStatusChange(task, NEXT_STATUS[task.status])}
-                              title="Changer le statut (À faire → En cours → Terminé)"
-                              aria-label={`Changer le statut de ${task.title}`}
-                              className={cn(
-                                'mt-0.5 h-3 w-3 shrink-0 rounded-full border transition-colors',
-                                STATUS_DOT_STYLES[task.status]
-                              )}
-                            />
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => onEdit(task)}
-                            className={cn(
-                              'mt-1 block w-full text-left text-xs font-medium leading-snug hover:underline',
-                              task.status === 'done'
-                                ? 'text-ink-muted line-through'
-                                : 'text-ink'
+                        return (
+                          <Fragment key={task.id}>
+                            {isToday && cursorIdx === idx && (
+                              <NowCursorLine formattedTime={clock.formattedTime} compact />
                             )}
-                          >
-                            {task.title}
-                          </button>
+                            <div
+                              className={cn(
+                                'group rounded-md border p-2 text-left transition-colors',
+                                STATUS_CARD_STYLES[task.status],
+                                schedule.pacing === 'late' && !hasAnyTimer && 'border-rose-200 bg-rose-50/40',
+                                schedule.pacing === 'current' && 'border-stone-800 ring-1 ring-stone-200',
+                                hasAnyTimer && 'border-emerald-300 bg-emerald-50/50'
+                              )}
+                            >
+                              <div className="flex items-start justify-between gap-1.5">
+                                <span className="font-mono text-[10px] text-ink-muted">
+                                  {task.startTime}–{task.endTime}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => onStatusChange(task, NEXT_STATUS[task.status])}
+                                  title="Changer le statut (À faire → En cours → Terminé)"
+                                  aria-label={`Changer le statut de ${task.title}`}
+                                  className={cn(
+                                    'mt-0.5 h-3 w-3 shrink-0 rounded-full border transition-colors',
+                                    STATUS_DOT_STYLES[task.status]
+                                  )}
+                                />
+                              </div>
 
-                          <div className="mt-2 flex items-center justify-between gap-1">
-                            <div className="flex -space-x-1">
-                              {task.assigneeIds.slice(0, 4).map((uid) => {
-                                const m = membersById.get(uid);
-                                if (!m) return null;
-                                return (
-                                  <MemberAvatar
-                                    key={uid}
-                                    initials={m.initials}
-                                    color={m.avatarColor}
-                                    name={m.displayName}
-                                    size="xs"
-                                    className="h-5 w-5 text-[9px] ring-1"
-                                  />
-                                );
-                              })}
-                              {task.assigneeIds.length > 4 && (
-                                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-stone-200 text-[9px] font-semibold text-ink ring-1 ring-surface">
-                                  +{task.assigneeIds.length - 4}
+                              <button
+                                type="button"
+                                onClick={() => onEdit(task)}
+                                className={cn(
+                                  'mt-1 block w-full text-left text-xs font-medium leading-snug hover:underline',
+                                  task.status === 'done'
+                                    ? 'text-ink-muted line-through'
+                                    : 'text-ink'
+                                )}
+                              >
+                                {task.title}
+                              </button>
+
+                              {/* Badge avance / retard / en cours */}
+                              {schedule.pacing === 'late' && (
+                                <span className="mt-1 inline-flex rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[9px] font-medium text-rose-700">
+                                  Retard
                                 </span>
                               )}
-                            </div>
-
-                            {myTimer ? (
-                              <button
-                                type="button"
-                                onClick={() => onStopTimer(task, myTimer.id)}
-                                className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-900 hover:bg-emerald-100"
-                                title="Arrêter mon chronomètre"
-                              >
-                                <Pause className="h-2.5 w-2.5" />
-                                {formatElapsedSeconds(
-                                  getTimerElapsedSeconds(myTimer.startedAt, nowMs)
+                              {schedule.pacing === 'ahead' && (
+                                <span className="mt-1 inline-flex rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-medium text-emerald-700">
+                                  Avance
+                                </span>
+                              )}
+                              {schedule.temporal === 'current' &&
+                                schedule.slotProgressPct !== undefined &&
+                                task.status !== 'done' && (
+                                  <div className="mt-1.5 space-y-0.5">
+                                    <div className="h-1 w-full overflow-hidden rounded-full bg-stone-200">
+                                      <div
+                                        className="h-full rounded-full bg-rose-500 transition-all"
+                                        style={{ width: `${schedule.slotProgressPct}%` }}
+                                      />
+                                    </div>
+                                    {schedule.label && (
+                                      <span className="block font-mono text-[9px] text-ink-muted">
+                                        {schedule.label}
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
-                              </button>
-                            ) : hasAnyTimer ? (
-                              <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800">
-                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                                Live
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => onStartTimer(task)}
-                                title="Démarrer le chronomètre"
-                                aria-label={`Démarrer le chronomètre pour ${task.title}`}
-                                className="rounded p-0.5 text-ink-muted opacity-0 transition-opacity hover:bg-subtle hover:text-ink group-hover:opacity-100"
-                              >
-                                <Play className="h-3 w-3" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
+
+                              <div className="mt-2 flex items-center justify-between gap-1">
+                                <div className="flex -space-x-1">
+                                  {task.assigneeIds.slice(0, 4).map((uid) => {
+                                    const m = membersById.get(uid);
+                                    if (!m) return null;
+                                    return (
+                                      <MemberAvatar
+                                        key={uid}
+                                        initials={m.initials}
+                                        color={m.avatarColor}
+                                        name={m.displayName}
+                                        size="xs"
+                                        className="h-5 w-5 text-[9px] ring-1"
+                                      />
+                                    );
+                                  })}
+                                  {task.assigneeIds.length > 4 && (
+                                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-stone-200 text-[9px] font-semibold text-ink ring-1 ring-surface">
+                                      +{task.assigneeIds.length - 4}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {myTimer ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onStopTimer(task, myTimer.id)}
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-900 hover:bg-emerald-100"
+                                    title="Arrêter mon chronomètre"
+                                  >
+                                    <Pause className="h-2.5 w-2.5" />
+                                    {formatElapsedSeconds(
+                                      getTimerElapsedSeconds(myTimer.startedAt, nowMs)
+                                    )}
+                                  </button>
+                                ) : hasAnyTimer ? (
+                                  <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800">
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                                    Live
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => onStartTimer(task)}
+                                    title="Démarrer le chronomètre"
+                                    aria-label={`Démarrer le chronomètre pour ${task.title}`}
+                                    className="rounded p-0.5 text-ink-muted opacity-0 transition-opacity hover:bg-subtle hover:text-ink group-hover:opacity-100"
+                                  >
+                                    <Play className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </Fragment>
+                        );
+                      })}
+                      {isToday && cursorIdx === dayTasks.length && (
+                        <NowCursorLine formattedTime={clock.formattedTime} compact />
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -426,7 +519,7 @@ export function CalendarMonthView({
   onCreateOnDate,
   onEdit,
 }: CalendarMonthViewProps) {
-  const today = todayIsoDate();
+  const clock = getCurrentLocalClock(nowMs);
   const membersById = new Map(members.map((m) => [m.userId, m]));
   const year = Number(anchorDate.slice(0, 4));
   const monthIndex0 = Number(anchorDate.slice(5, 7)) - 1;
@@ -454,7 +547,7 @@ export function CalendarMonthView({
             {cells.map((cell, idx) => {
               const dayTasks = byDate.get(cell.date) ?? [];
               const dayNumber = Number(cell.date.slice(8, 10));
-              const isToday = cell.date === today;
+              const isToday = cell.date === clock.todayIso;
               const isLastInRow = (idx + 1) % 7 === 0;
               const totalCells = cells.length;
               const isLastRow = idx >= totalCells - 7;
@@ -467,25 +560,32 @@ export function CalendarMonthView({
                     !isLastInRow && 'border-r border-line',
                     !isLastRow && 'border-b border-line',
                     cell.inCurrentMonth ? 'bg-surface' : 'bg-canvas/70',
-                    isToday && 'bg-stone-50'
+                    isToday && 'bg-stone-50 ring-1 ring-inset ring-rose-200'
                   )}
                 >
-                  <div className="mb-1 flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => onSelectDay(cell.date)}
-                      title={`Voir le ${formatFrenchFullDate(cell.date)}`}
-                      className={cn(
-                        'inline-flex h-6 min-w-[24px] items-center justify-center rounded-full px-1 text-xs font-medium transition-colors',
-                        isToday
-                          ? 'bg-stone-900 text-white'
-                          : cell.inCurrentMonth
-                            ? 'text-ink hover:bg-subtle'
-                            : 'text-ink-muted hover:bg-subtle hover:text-ink'
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectDay(cell.date)}
+                        title={`Voir le ${formatFrenchFullDate(cell.date)}`}
+                        className={cn(
+                          'inline-flex h-6 min-w-[24px] items-center justify-center rounded-full px-1 text-xs font-medium transition-colors',
+                          isToday
+                            ? 'bg-stone-900 text-white'
+                            : cell.inCurrentMonth
+                              ? 'text-ink hover:bg-subtle'
+                              : 'text-ink-muted hover:bg-subtle hover:text-ink'
+                        )}
+                      >
+                        {dayNumber}
+                      </button>
+                      {isToday && (
+                        <span className="font-mono text-[10px] font-semibold text-rose-600">
+                          {clock.formattedTime}
+                        </span>
                       )}
-                    >
-                      {dayNumber}
-                    </button>
+                    </div>
 
                     <div className="flex items-center gap-1">
                       {dayTasks.length > 0 && (
@@ -510,6 +610,7 @@ export function CalendarMonthView({
                       const assignee = task.assigneeIds[0]
                         ? membersById.get(task.assigneeIds[0])
                         : undefined;
+                      const schedule = getTaskScheduleInfo(task, nowMs);
 
                       return (
                         <div
@@ -517,6 +618,9 @@ export function CalendarMonthView({
                           className={cn(
                             'flex items-start gap-1 rounded border px-1.5 py-1 text-[11px] leading-tight transition-colors',
                             STATUS_CARD_STYLES[task.status],
+                            schedule.pacing === 'late' && !activeTimer && 'border-rose-200 bg-rose-50/50',
+                            schedule.pacing === 'ahead' && 'border-emerald-200 bg-emerald-50/60',
+                            schedule.pacing === 'current' && 'border-stone-700',
                             activeTimer && 'border-emerald-300 bg-emerald-50/70'
                           )}
                         >
@@ -534,7 +638,7 @@ export function CalendarMonthView({
                             type="button"
                             onClick={() => onEdit(task)}
                             className="min-w-0 flex-1 text-left"
-                            title={`${task.startTime}–${task.endTime} · ${task.title}`}
+                            title={`${task.startTime}–${task.endTime} · ${task.title}${schedule.label ? ` (${schedule.label})` : ''}`}
                           >
                             <div className="flex items-center gap-1">
                               <span className="font-mono text-[10px] text-ink-muted">
@@ -551,7 +655,11 @@ export function CalendarMonthView({
                                 {task.title}
                               </span>
                             </div>
-                            {(activeTimer || assignee || task.assigneeIds.length > 1) && (
+                            {(activeTimer ||
+                              assignee ||
+                              task.assigneeIds.length > 1 ||
+                              schedule.pacing === 'late' ||
+                              schedule.pacing === 'ahead') && (
                               <div className="mt-0.5 flex items-center justify-between gap-1 text-[9px] text-ink-muted">
                                 <span className="truncate">
                                   {task.assigneeIds
@@ -563,14 +671,22 @@ export function CalendarMonthView({
                                     ? ` +${task.assigneeIds.length - 3}`
                                     : ''}
                                 </span>
-                                {activeTimer && (
+                                {activeTimer ? (
                                   <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-emerald-800">
                                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
                                     {formatElapsedSeconds(
                                       getTimerElapsedSeconds(activeTimer.startedAt, nowMs)
                                     )}
                                   </span>
-                                )}
+                                ) : schedule.pacing === 'late' ? (
+                                  <span className="shrink-0 font-medium text-rose-700">
+                                    Retard
+                                  </span>
+                                ) : schedule.pacing === 'ahead' ? (
+                                  <span className="shrink-0 font-medium text-emerald-700">
+                                    Avance
+                                  </span>
+                                ) : null}
                               </div>
                             )}
                           </button>

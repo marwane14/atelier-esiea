@@ -201,16 +201,16 @@ export function ProjectWorkspacePage() {
     return () => window.clearTimeout(timer);
   }, [reconnectSeq, projectId, loadProject, loadLinks, loadTasks]);
 
-  // Horloge unique (1s) activée uniquement lorsqu'au moins un chrono tourne
+  // Horloge unique : 1s si un chrono tourne, sinon 15s pour le curseur d'heure temps réel
   const hasAnyActiveTimer = useMemo(
     () => tasks.some((t) => (t.activeTimers?.length ?? 0) > 0),
     [tasks]
   );
 
   useEffect(() => {
-    if (!hasAnyActiveTimer) return;
     setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const intervalMs = hasAnyActiveTimer ? 1000 : 15000;
+    const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(id);
   }, [hasAnyActiveTimer]);
 

@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CalendarDays,
   CalendarRange,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   List,
   Plus,
   RotateCcw,
   SlidersHorizontal,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import {
@@ -15,6 +19,7 @@ import {
   addMonthsIso,
   formatFrenchFullDate,
   formatFrenchMonthTitle,
+  formatFrenchShortDay,
   formatFrenchWeekRange,
   getMonthGridDatesIso,
   getWeekDatesIso,
@@ -28,6 +33,7 @@ import {
 } from '@atelier/shared';
 import { apiRequest } from '@/lib/api';
 import { cn, formatDuration, getTaskLiveLoggedMinutes } from '@/lib/utils';
+import { computeSchedulePacing } from '@/lib/scheduleStatus';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
@@ -167,6 +173,7 @@ export function CalendarTasksTab({
   const liveLoggedTotal = tasks.reduce((acc, t) => acc + getTaskLiveLoggedMinutes(t, nowMs), 0);
   const activeTimersCount = tasks.reduce((acc, t) => acc + (t.activeTimers?.length ?? 0), 0);
   const progressPct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+  const pacing = useMemo(() => computeSchedulePacing(tasks, nowMs), [tasks, nowMs]);
 
   // Synthèse de la période affichée (vues Jour / Semaine / Mois)
   const periodInfo = useMemo(() => {
@@ -390,6 +397,98 @@ export function CalendarTasksTab({
           </CardContent>
         </Card>
       </div>
+
+      {/* Bandeau de rythme en temps réel (curseur d'heure + avance / retard) */}
+      {tasks.length > 0 && (
+        <div
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs shadow-xs',
+            pacing.status === 'late' && 'border-rose-200 bg-rose-50/70 text-rose-900',
+            pacing.status === 'mixed' && 'border-amber-200 bg-amber-50/70 text-amber-900',
+            pacing.status === 'ahead' && 'border-emerald-200 bg-emerald-50/70 text-emerald-900',
+            pacing.status === 'on_track' && 'border-line bg-surface text-ink',
+            pacing.status === 'upcoming' && 'border-line bg-surface text-ink-secondary'
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-current/15 bg-white/80 px-2.5 py-0.5 font-mono text-[11px] font-semibold">
+              <Clock className="h-3 w-3" />
+              {pacing.clock.formattedTime}
+            </span>
+
+            {pacing.status === 'late' && (
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <AlertCircle className="h-3.5 w-3.5 text-rose-600" />
+                En retard · {pacing.lateTasks.length} tâche(s) dépassée(s) (
+                {formatDuration(pacing.lateMinutes)} prévu)
+              </span>
+            )}
+
+            {pacing.status === 'mixed' && (
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <AlertCircle className="h-3.5 w-3.5 text-amber-600" />
+                {pacing.lateTasks.length} en retard ({formatDuration(pacing.lateMinutes)}) ·{' '}
+                {pacing.aheadTasks.length} en avance
+              </span>
+            )}
+
+            {pacing.status === 'ahead' && (
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <TrendingUp className="h-3.5 w-3.5 text-emerald-600" />
+                En avance · +{pacing.aheadTasks.length} tâche(s)
+                {pacing.aheadMinutes > 0
+                  ? ` (+${formatDuration(pacing.aheadMinutes)})`
+                  : ''}
+              </span>
+            )}
+
+            {pacing.status === 'on_track' && (
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                Dans les temps
+                {pacing.currentTasks[0] && (
+                  <span className="font-normal text-ink-secondary">
+                    · en cours : {pacing.currentTasks[0].title}
+                  </span>
+                )}
+              </span>
+            )}
+
+            {pacing.status === 'upcoming' && pacing.nextTask && (
+              <span className="inline-flex items-center gap-1.5">
+                Prochain créneau :{' '}
+                <strong className="font-medium text-ink">
+                  {formatFrenchShortDay(pacing.nextTask.taskDate)} {pacing.nextTask.startTime} —{' '}
+                  {pacing.nextTask.title}
+                </strong>
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {pacing.lateTasks.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 border-rose-200 bg-white px-2.5 text-[11px] text-rose-800 hover:bg-rose-50"
+                onClick={() => handleSelectDay(pacing.lateTasks[0].taskDate)}
+              >
+                Aller au retard
+              </Button>
+            )}
+            {pacing.currentTasks.length > 0 && pacing.lateTasks.length === 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 bg-white px-2.5 text-[11px]"
+                onClick={() => handleSelectDay(pacing.clock.todayIso)}
+              >
+                Voir maintenant
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Barre de mode, filtres, configuration et création */}
       <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3 shadow-xs">
