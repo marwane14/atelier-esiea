@@ -51,6 +51,8 @@ import { MemberAvatar } from '@/components/ui/avatar';
 import { cn } from '@/lib/utils';
 import { DashboardTab } from './dashboard/DashboardTab';
 import { CalendarTasksTab } from './calendar/CalendarTasksTab';
+import { NotesTab } from './notes/NotesTab';
+import { BoardsTab } from './boards/BoardsTab';
 
 const TAB_LABELS: Record<WorkspaceTab, string> = {
   dashboard: "Vue d'ensemble",
@@ -73,6 +75,8 @@ export function ProjectWorkspacePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
+  const [activeNoteTitle, setActiveNoteTitle] = useState<string | undefined>(undefined);
+  const [activeBoardTitle, setActiveBoardTitle] = useState<string | undefined>(undefined);
   const [pendingMemberFilter, setPendingMemberFilter] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -157,12 +161,18 @@ export function ProjectWorkspacePage() {
     socket.on('links:updated', handleLinksUpdated);
     socket.on('tasks:updated', handleTasksOrTimersUpdated);
     socket.on('timers:updated', handleTasksOrTimersUpdated);
+    socket.on('folders:updated', handleProjectUpdated);
+    socket.on('notes:updated', handleProjectUpdated);
+    socket.on('boards:updated', handleProjectUpdated);
 
     return () => {
       socket.off('project:updated', handleProjectUpdated);
       socket.off('links:updated', handleLinksUpdated);
       socket.off('tasks:updated', handleTasksOrTimersUpdated);
       socket.off('timers:updated', handleTasksOrTimersUpdated);
+      socket.off('folders:updated', handleProjectUpdated);
+      socket.off('notes:updated', handleProjectUpdated);
+      socket.off('boards:updated', handleProjectUpdated);
     };
   }, [socket, projectId, loadProject, loadLinks, loadTasks]);
 
@@ -191,10 +201,14 @@ export function ProjectWorkspacePage() {
     return null;
   }, [tasks, user?.id]);
 
-  // Diffusion enrichie de l'activité temps réel (onglet + chrono/tâche en cours)
+  // Diffusion enrichie de l'activité temps réel (onglet + note/tableau/chrono en cours)
   useEffect(() => {
     if (!projectId || !project) return;
-    if (myActiveTimerInfo) {
+    if (activeTab === 'notes' && activeNoteTitle) {
+      updateActivity('notes', activeNoteTitle, myActiveTimerInfo?.task.id);
+    } else if (activeTab === 'boards' && activeBoardTitle) {
+      updateActivity('boards', activeBoardTitle, myActiveTimerInfo?.task.id);
+    } else if (myActiveTimerInfo) {
       updateActivity(
         activeTab,
         `Chrono : ${myActiveTimerInfo.task.title}`,
@@ -205,6 +219,8 @@ export function ProjectWorkspacePage() {
     }
   }, [
     activeTab,
+    activeNoteTitle,
+    activeBoardTitle,
     projectId,
     project?.id,
     myActiveTimerInfo?.task.id,
@@ -516,7 +532,14 @@ export function ProjectWorkspacePage() {
       </header>
 
       {/* Contenu principal */}
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+      <main
+        className={cn(
+          'mx-auto px-4 sm:px-6',
+          activeTab === 'notes' || activeTab === 'boards'
+            ? 'max-w-[1440px] py-5'
+            : 'max-w-7xl py-8'
+        )}
+      >
         {activeTab === 'dashboard' && (
           <DashboardTab
             project={project}
@@ -530,6 +553,8 @@ export function ProjectWorkspacePage() {
             onLinksChanged={setLinks}
             onOpenSettings={() => setSettingsOpen(true)}
             onJumpToCalendar={() => setActiveTab('calendar')}
+            onJumpToNotes={() => setActiveTab('notes')}
+            onJumpToBoards={() => setActiveTab('boards')}
             onJumpToMemberTasks={handleJumpToMemberTasks}
           />
         )}
@@ -552,20 +577,21 @@ export function ProjectWorkspacePage() {
         )}
 
         {activeTab === 'notes' && (
-          <StagePlaceholderCard
-            icon={FileText}
-            title="Notes hiérarchisées (Dossiers & Fichiers)"
-            stage="Étape 3"
-            description={`${project.counts.noteFolders} dossier(s) et ${project.counts.notes} note(s) sont déjà stockés en base. L'arborescence complète et l'éditeur Markdown collaboratif temps réel (Yjs) seront livrés à l'Étape 3.`}
+          <NotesTab
+            projectId={project.id}
+            socket={socket}
+            connected={connected}
+            onActiveNoteTitleChange={setActiveNoteTitle}
           />
         )}
 
-        {activeTab === 'boards' && (
-          <StagePlaceholderCard
-            icon={PenTool}
-            title="Tableaux blancs & Pense-bêtes"
-            stage="Étape 3"
-            description={`${project.counts.boardFolders} dossier(s) et ${project.counts.boards} tableau(x) blanc(s) sont déjà initialisés. Excalidraw collaboratif temps réel avec le bouton « + Post-it » aux couleurs des membres sera livré à l'Étape 3.`}
+        {activeTab === 'boards' && user && (
+          <BoardsTab
+            projectId={project.id}
+            socket={socket}
+            connected={connected}
+            currentUser={user}
+            onActiveBoardTitleChange={setActiveBoardTitle}
           />
         )}
 

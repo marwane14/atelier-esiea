@@ -10,6 +10,8 @@ import { db } from './db';
 import authRoutes from './routes/auth';
 import projectRoutes from './routes/projects';
 import { attachRealtime } from './realtime';
+import { flushAllNotes } from './realtime/notesYjs';
+import { flushAllBoards } from './realtime/boardsSync';
 
 const app = express();
 
@@ -80,3 +82,23 @@ httpServer.listen(SERVER_CONFIG.port, '0.0.0.0', () => {
     console.log(`[${APP_CONFIG.name}] Protection SIGNUP_CODE active à l'inscription.`);
   }
 });
+
+let shuttingDown = false;
+function gracefulShutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[${APP_CONFIG.name}] Signal ${signal} reçu, sauvegarde des sessions actives…`);
+  try {
+    flushAllNotes();
+    flushAllBoards();
+  } catch (err) {
+    console.error(`[${APP_CONFIG.name}] Erreur lors du flush final :`, err);
+  }
+  httpServer.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

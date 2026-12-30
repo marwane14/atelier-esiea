@@ -7,6 +7,8 @@ import {
   type RseData,
 } from '@atelier/shared';
 import { db, runInTransaction } from '../db';
+import { flushProjectNotes } from '../realtime/notesYjs';
+import { flushProjectBoards } from '../realtime/boardsSync';
 import { generateInviteCode } from './projectTemplate';
 
 export const rseConstraintSchema = z.object({
@@ -165,6 +167,9 @@ export function parseRseData(jsonText: string | null | undefined): RseData {
 }
 
 export function exportProjectBundle(projectId: string): ProjectExportBundle | null {
+  flushProjectNotes(projectId);
+  flushProjectBoards(projectId);
+
   const projectRow = db
     .prepare(
       `SELECT id, name, description, template_type, rse_enabled, journal_enabled, rse_data_json

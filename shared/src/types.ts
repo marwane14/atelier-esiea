@@ -198,7 +198,39 @@ export type ProjectRealtimeEvent =
   | 'project:updated'
   | 'links:updated'
   | 'tasks:updated'
-  | 'timers:updated';
+  | 'timers:updated'
+  | 'folders:updated'
+  | 'notes:updated'
+  | 'boards:updated';
+
+export interface WhiteboardSummary {
+  id: string;
+  projectId: string;
+  folderId: string | null;
+  title: string;
+  elementCount: number;
+  createdBy: string | null;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export interface NoteCollaborator {
+  userId: string;
+  displayName: string;
+  avatarColor: string;
+  initials: string;
+}
+
+export interface BoardCollaborator {
+  socketId: string;
+  userId: string;
+  displayName: string;
+  avatarColor: string;
+  initials: string;
+  pointer?: { x: number; y: number; tool?: 'pointer' | 'laser' };
+  button?: 'up' | 'down';
+  selectedElementIds?: Record<string, true>;
+}
 
 export interface ProjectRealtimePayload {
   projectId: string;

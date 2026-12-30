@@ -30,6 +30,8 @@ interface DashboardTabProps {
   onLinksChanged: (links: PinnedLink[]) => void;
   onOpenSettings: () => void;
   onJumpToCalendar: () => void;
+  onJumpToNotes: () => void;
+  onJumpToBoards: () => void;
   onJumpToMemberTasks: (memberId: string) => void;
 }
 
@@ -45,6 +47,8 @@ export function DashboardTab({
   onLinksChanged,
   onOpenSettings,
   onJumpToCalendar,
+  onJumpToNotes,
+  onJumpToBoards,
   onJumpToMemberTasks,
 }: DashboardTabProps) {
   const [editingHeader, setEditingHeader] = useState(false);
@@ -222,14 +226,28 @@ export function DashboardTab({
                 <p className="text-xs text-ink-muted">Liens épinglés</p>
                 <p className="mt-1 text-xl font-semibold text-ink">{links.length}</p>
               </div>
-              <div className="rounded-md border border-line bg-canvas p-3">
+              <button
+                type="button"
+                onClick={onJumpToNotes}
+                className="rounded-md border border-line bg-canvas p-3 text-left transition-colors hover:border-line-strong"
+              >
                 <p className="text-xs text-ink-muted">Notes</p>
                 <p className="mt-1 text-xl font-semibold text-ink">{project.counts.notes}</p>
-              </div>
-              <div className="rounded-md border border-line bg-canvas p-3">
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  {project.counts.noteFolders} dossier{project.counts.noteFolders > 1 ? 's' : ''}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={onJumpToBoards}
+                className="rounded-md border border-line bg-canvas p-3 text-left transition-colors hover:border-line-strong"
+              >
                 <p className="text-xs text-ink-muted">Tableaux blancs</p>
                 <p className="mt-1 text-xl font-semibold text-ink">{project.counts.boards}</p>
-              </div>
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  {project.counts.boardFolders} dossier{project.counts.boardFolders > 1 ? 's' : ''}
+                </p>
+              </button>
             </div>
 
             {/* Actions rapides */}

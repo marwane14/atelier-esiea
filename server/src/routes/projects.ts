@@ -22,6 +22,9 @@ import {
 } from '../services/projectBackup';
 import linksRoutes from './links';
 import tasksRoutes from './tasks';
+import foldersRoutes from './folders';
+import notesRoutes from './notes';
+import boardsRoutes from './boards';
 
 const router = Router();
 router.use(requireAuth);
@@ -473,6 +476,9 @@ router.post('/:projectId/regenerate-invite', requireProjectMember, (req, res) =>
 
 router.use('/:projectId/links', linksRoutes);
 router.use('/:projectId/tasks', tasksRoutes);
+router.use('/:projectId/folders', foldersRoutes);
+router.use('/:projectId/notes', notesRoutes);
+router.use('/:projectId/boards', boardsRoutes);
 
 router.get('/:projectId/export-json', requireProjectMember, (req, res) => {
   const bundle = exportProjectBundle(req.params.projectId);

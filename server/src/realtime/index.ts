@@ -10,6 +10,8 @@ import type {
 import { SERVER_CONFIG } from '../config';
 import { parseCookieValue, verifySessionToken } from '../auth/jwt';
 import { getProjectMemberRole, getUserById } from '../auth/middleware';
+import { registerNoteSocketHandlers } from './notesYjs';
+import { registerBoardSocketHandlers } from './boardsSync';
 
 interface SocketPresence extends PresenceMember {
   socketId: string;
@@ -67,9 +69,14 @@ export function emitProjectEvent(
   ioInstance.to(`project:${projectId}`).emit(event, message);
 }
 
+export function getIO(): SocketIOServer | null {
+  return ioInstance;
+}
+
 export function attachRealtime(httpServer: http.Server): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     path: '/socket.io',
+    maxHttpBufferSize: 5e6,
     cors: SERVER_CONFIG.appOrigin
       ? { origin: SERVER_CONFIG.appOrigin, credentials: true }
       : { origin: true, credentials: true },
@@ -202,6 +209,9 @@ export function attachRealtime(httpServer: http.Server): SocketIOServer {
     socket.on('disconnect', () => {
       leaveCurrentProject();
     });
+
+    registerNoteSocketHandlers(io, socket, user);
+    registerBoardSocketHandlers(io, socket, user);
   });
 
   return io;
