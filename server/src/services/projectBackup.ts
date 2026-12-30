@@ -7,8 +7,8 @@ import {
   type RseData,
 } from '@atelier/shared';
 import { db, runInTransaction } from '../db';
-import { flushProjectNotes } from '../realtime/notesYjs';
-import { flushProjectBoards } from '../realtime/boardsSync';
+import { encodeInitialYjsState, flushProjectNotes } from '../realtime/notesYjs';
+import { flushProjectBoards, parseAppStateJson } from '../realtime/boardsSync';
 import { generateInviteCode } from './projectTemplate';
 
 export const rseConstraintSchema = z.object({
@@ -49,6 +49,7 @@ export const projectExportBundleSchema = z.object({
   membersSnapshot: z
     .array(
       z.object({
+        userId: z.string().optional(),
         displayName: z.string(),
         initials: z.string(),
         avatarColor: z.string(),
@@ -89,6 +90,7 @@ export const projectExportBundleSchema = z.object({
     .array(
       z.object({
         taskId: z.string(),
+        userId: z.string().nullable().optional(),
         startedAt: z.string(),
         endedAt: z.string().nullable(),
         durationMinutes: z.number().int().nonnegative().default(0),
@@ -135,6 +137,8 @@ export const projectExportBundleSchema = z.object({
         title: z.string(),
         context: z.string().default(''),
         decision: z.string().default(''),
+        authorId: z.string().nullable().optional(),
+        authorName: z.string().nullable().optional(),
         decidedAt: z.string().optional(),
       })
     )
@@ -144,6 +148,8 @@ export const projectExportBundleSchema = z.object({
       z.object({
         stepLabel: z.string().default(''),
         entryDate: z.string(),
+        memberId: z.string().nullable().optional(),
+        memberName: z.string().nullable().optional(),
         promptText: z.string().default(''),
         aiFeedback: z.string().default(''),
         teamOutcome: z.enum(['kept', 'modified', 'rejected']),
@@ -191,13 +197,14 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
 
   const membersSnapshot = db
     .prepare(
-      `SELECT u.display_name, u.initials, u.avatar_color, pm.role
+      `SELECT u.id AS user_id, u.display_name, u.initials, u.avatar_color, pm.role
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        WHERE pm.project_id = ?
        ORDER BY pm.joined_at ASC`
     )
     .all(projectId) as Array<{
+    user_id: string;
     display_name: string;
     initials: string;
     avatar_color: string;
@@ -255,13 +262,14 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
 
   const timeEntries = db
     .prepare(
-      `SELECT te.task_id, te.started_at, te.ended_at, te.duration_minutes
+      `SELECT te.task_id, te.user_id, te.started_at, te.ended_at, te.duration_minutes
        FROM time_entries te
        JOIN tasks t ON t.id = te.task_id
        WHERE t.project_id = ?`
     )
     .all(projectId) as Array<{
     task_id: string;
+    user_id: string | null;
     started_at: string;
     ended_at: string | null;
     duration_minutes: number;
@@ -308,26 +316,37 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
 
   const decisionLogs = db
     .prepare(
-      `SELECT step_label, title, context, decision, decided_at
-       FROM decision_logs WHERE project_id = ? ORDER BY decided_at ASC`
+      `SELECT d.step_label, d.title, d.context, d.decision, d.author_id, u.display_name AS author_name, d.decided_at
+       FROM decision_logs d
+       LEFT JOIN users u ON u.id = d.author_id
+       WHERE d.project_id = ?
+       ORDER BY d.decided_at ASC, d.rowid ASC`
     )
     .all(projectId) as Array<{
     step_label: string;
     title: string;
     context: string;
     decision: string;
+    author_id: string | null;
+    author_name: string | null;
     decided_at: string;
   }>;
 
   const aiLogs = db
     .prepare(
-      `SELECT step_label, entry_date, prompt_text, ai_feedback,
-              team_outcome, team_decision_note, created_at, updated_at
-       FROM ai_transparency_logs WHERE project_id = ? ORDER BY entry_date ASC, created_at ASC`
+      `SELECT a.step_label, a.entry_date, a.member_id, u.display_name AS member_name,
+              a.prompt_text, a.ai_feedback, a.team_outcome, a.team_decision_note,
+              a.created_at, a.updated_at
+       FROM ai_transparency_logs a
+       LEFT JOIN users u ON u.id = a.member_id
+       WHERE a.project_id = ?
+       ORDER BY a.entry_date ASC, a.created_at ASC`
     )
     .all(projectId) as Array<{
     step_label: string;
     entry_date: string;
+    member_id: string | null;
+    member_name: string | null;
     prompt_text: string;
     ai_feedback: string;
     team_outcome: 'kept' | 'modified' | 'rejected';
@@ -349,6 +368,7 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
       rseData: parseRseData(projectRow.rse_data_json),
     },
     membersSnapshot: membersSnapshot.map((m) => ({
+      userId: m.user_id,
       displayName: m.display_name,
       initials: m.initials,
       avatarColor: m.avatar_color,
@@ -377,6 +397,7 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
     })),
     timeEntries: timeEntries.map((te) => ({
       taskId: te.task_id,
+      userId: te.user_id,
       startedAt: te.started_at,
       endedAt: te.ended_at,
       durationMinutes: te.duration_minutes,
@@ -407,11 +428,15 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
       title: d.title,
       context: d.context,
       decision: d.decision,
+      authorId: d.author_id,
+      authorName: d.author_name,
       decidedAt: d.decided_at,
     })),
     aiTransparencyLogs: aiLogs.map((a) => ({
       stepLabel: a.step_label,
       entryDate: a.entry_date,
+      memberId: a.member_id,
+      memberName: a.member_name,
       promptText: a.prompt_text,
       aiFeedback: a.ai_feedback,
       teamOutcome: a.team_outcome,
@@ -477,6 +502,9 @@ export function importProjectBundle(
         title, description, status, planned_minutes, logged_minutes, position, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
+    const insertTaskAssignee = db.prepare(
+      `INSERT INTO task_assignees (task_id, user_id) VALUES (?, ?)`
+    );
     for (const task of bundle.tasks) {
       const newTaskId = crypto.randomUUID();
       taskIdMap.set(task.id, newTaskId);
@@ -495,7 +523,19 @@ export function importProjectBundle(
         task.position,
         task.updatedAt ?? now
       );
+
+      // Restaure les assignations correspondant aux membres valides du projet importé
+      const uniqueAssignees = new Set(task.assigneeIds);
+      if (uniqueAssignees.has(ownerUserId)) {
+        insertTaskAssignee.run(newTaskId, ownerUserId);
+      }
     }
+
+    const resolveImportedUserId = (exportedUserId: string | null | undefined): string | null => {
+      if (exportedUserId === undefined) return ownerUserId;
+      if (exportedUserId === null) return null;
+      return exportedUserId === ownerUserId ? ownerUserId : null;
+    };
 
     const insertTimeEntry = db.prepare(
       `INSERT INTO time_entries (id, task_id, user_id, started_at, ended_at, duration_minutes)
@@ -507,7 +547,7 @@ export function importProjectBundle(
       insertTimeEntry.run(
         crypto.randomUUID(),
         mappedTaskId,
-        ownerUserId,
+        resolveImportedUserId(te.userId),
         te.startedAt,
         te.endedAt,
         te.durationMinutes
@@ -540,16 +580,18 @@ export function importProjectBundle(
       `INSERT INTO notes (
         id, project_id, folder_id, title, content_md, yjs_state,
         created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const note of bundle.notes) {
       const mappedFolderId = note.folderId ? folderIdMap.get(note.folderId) ?? null : null;
+      const yjsState = encodeInitialYjsState(note.contentMd);
       insertNote.run(
         crypto.randomUUID(),
         newProjectId,
         mappedFolderId,
         note.title,
         note.contentMd,
+        yjsState,
         ownerUserId,
         ownerUserId,
         note.createdAt ?? now,
@@ -565,13 +607,14 @@ export function importProjectBundle(
     );
     for (const board of bundle.whiteboards) {
       const mappedFolderId = board.folderId ? folderIdMap.get(board.folderId) ?? null : null;
+      const safeAppStateJson = JSON.stringify(parseAppStateJson(board.appStateJson));
       insertBoard.run(
         crypto.randomUUID(),
         newProjectId,
         mappedFolderId,
         board.title,
         board.elementsJson,
-        board.appStateJson,
+        safeAppStateJson,
         ownerUserId,
         ownerUserId,
         board.updatedAt ?? now
@@ -591,7 +634,7 @@ export function importProjectBundle(
         dec.title,
         dec.context,
         dec.decision,
-        ownerUserId,
+        resolveImportedUserId(dec.authorId),
         dec.decidedAt ?? now
       );
     }
@@ -608,7 +651,7 @@ export function importProjectBundle(
         newProjectId,
         log.stepLabel,
         log.entryDate,
-        ownerUserId,
+        resolveImportedUserId(log.memberId),
         log.promptText,
         log.aiFeedback,
         log.teamOutcome,

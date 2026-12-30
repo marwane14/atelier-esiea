@@ -32,6 +32,7 @@ interface DashboardTabProps {
   onJumpToCalendar: () => void;
   onJumpToNotes: () => void;
   onJumpToBoards: () => void;
+  onJumpToJournal?: () => void;
   onJumpToMemberTasks: (memberId: string) => void;
 }
 
@@ -49,6 +50,7 @@ export function DashboardTab({
   onJumpToCalendar,
   onJumpToNotes,
   onJumpToBoards,
+  onJumpToJournal,
   onJumpToMemberTasks,
 }: DashboardTabProps) {
   const [editingHeader, setEditingHeader] = useState(false);
@@ -212,8 +214,14 @@ export function DashboardTab({
               </div>
             </div>
 
-            {/* 4 indicateurs synthétiques */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {/* Indicateurs synthétiques */}
+            <div
+              className={
+                project.journalEnabled && onJumpToJournal
+                  ? 'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5'
+                  : 'grid grid-cols-2 gap-3 sm:grid-cols-4'
+              }
+            >
               <button
                 type="button"
                 onClick={onJumpToCalendar}
@@ -248,6 +256,21 @@ export function DashboardTab({
                   {project.counts.boardFolders} dossier{project.counts.boardFolders > 1 ? 's' : ''}
                 </p>
               </button>
+              {project.journalEnabled && onJumpToJournal && (
+                <button
+                  type="button"
+                  onClick={onJumpToJournal}
+                  className="col-span-2 rounded-md border border-line bg-canvas p-3 text-left transition-colors hover:border-line-strong sm:col-span-1"
+                >
+                  <p className="text-xs text-ink-muted">Journal & IA</p>
+                  <p className="mt-1 text-xl font-semibold text-ink">
+                    {project.counts.decisions}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-ink-muted">
+                    décision{project.counts.decisions > 1 ? 's' : ''} · {project.counts.aiLogs} IA
+                  </p>
+                </button>
+              )}
             </div>
 
             {/* Actions rapides */}

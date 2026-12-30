@@ -24,6 +24,7 @@ interface NotesTabProps {
   projectId: string;
   socket: Socket | null;
   connected: boolean;
+  reconnectSeq?: number;
   onActiveNoteTitleChange?: (title: string | undefined) => void;
 }
 
@@ -31,6 +32,7 @@ export function NotesTab({
   projectId,
   socket,
   connected,
+  reconnectSeq = 0,
   onActiveNoteTitleChange,
 }: NotesTabProps) {
   const [folders, setFolders] = useState<Folder[]>([]);
@@ -61,6 +63,12 @@ export function NotesTab({
       active = false;
     };
   }, [loadData]);
+
+  useEffect(() => {
+    if (reconnectSeq > 0) {
+      void loadData().catch(() => {});
+    }
+  }, [reconnectSeq, loadData]);
 
   // Sélection automatique de la première note disponible
   useEffect(() => {

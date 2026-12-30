@@ -18,6 +18,7 @@ interface BoardsTabProps {
   projectId: string;
   socket: Socket | null;
   connected: boolean;
+  reconnectSeq?: number;
   currentUser: User;
   onActiveBoardTitleChange?: (title: string | undefined) => void;
 }
@@ -26,6 +27,7 @@ export function BoardsTab({
   projectId,
   socket,
   connected,
+  reconnectSeq = 0,
   currentUser,
   onActiveBoardTitleChange,
 }: BoardsTabProps) {
@@ -57,6 +59,12 @@ export function BoardsTab({
       active = false;
     };
   }, [loadData]);
+
+  useEffect(() => {
+    if (reconnectSeq > 0) {
+      void loadData().catch(() => {});
+    }
+  }, [reconnectSeq, loadData]);
 
   useEffect(() => {
     if (boards.length === 0) {

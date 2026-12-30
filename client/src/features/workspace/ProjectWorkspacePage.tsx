@@ -15,6 +15,8 @@ import {
   Settings,
   Share2,
   Trash2,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type {
   PinnedLink,
@@ -29,7 +31,6 @@ import { apiRequest } from '@/lib/api';
 import { formatElapsedSeconds, getTimerElapsedSeconds } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -53,6 +54,7 @@ import { DashboardTab } from './dashboard/DashboardTab';
 import { CalendarTasksTab } from './calendar/CalendarTasksTab';
 import { NotesTab } from './notes/NotesTab';
 import { BoardsTab } from './boards/BoardsTab';
+import { JournalTab } from '../journal/JournalTab';
 
 const TAB_LABELS: Record<WorkspaceTab, string> = {
   dashboard: "Vue d'ensemble",
@@ -66,8 +68,17 @@ export function ProjectWorkspacePage() {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { socket, connected, onlineMembers, joinProject, leaveProject, updateActivity } =
-    usePresence();
+  const {
+    socket,
+    connected,
+    connectionState,
+    reconnectSeq,
+    onlineMembers,
+    joinProject,
+    leaveProject,
+    updateActivity,
+    reconnectNow,
+  } = usePresence();
 
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [links, setLinks] = useState<PinnedLink[]>([]);
@@ -81,6 +92,7 @@ export function ProjectWorkspacePage() {
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [reconnectedNotice, setReconnectedNotice] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadProject = useCallback(async () => {
@@ -164,6 +176,8 @@ export function ProjectWorkspacePage() {
     socket.on('folders:updated', handleProjectUpdated);
     socket.on('notes:updated', handleProjectUpdated);
     socket.on('boards:updated', handleProjectUpdated);
+    socket.on('decisions:updated', handleProjectUpdated);
+    socket.on('aiLogs:updated', handleProjectUpdated);
 
     return () => {
       socket.off('project:updated', handleProjectUpdated);
@@ -173,8 +187,19 @@ export function ProjectWorkspacePage() {
       socket.off('folders:updated', handleProjectUpdated);
       socket.off('notes:updated', handleProjectUpdated);
       socket.off('boards:updated', handleProjectUpdated);
+      socket.off('decisions:updated', handleProjectUpdated);
+      socket.off('aiLogs:updated', handleProjectUpdated);
     };
   }, [socket, projectId, loadProject, loadLinks, loadTasks]);
+
+  // Resynchronisation complète après reconnexion Socket.IO
+  useEffect(() => {
+    if (reconnectSeq === 0 || !projectId) return;
+    void Promise.all([loadProject(), loadLinks(), loadTasks()]);
+    setReconnectedNotice(true);
+    const timer = window.setTimeout(() => setReconnectedNotice(false), 2600);
+    return () => window.clearTimeout(timer);
+  }, [reconnectSeq, projectId, loadProject, loadLinks, loadTasks]);
 
   // Horloge unique (1s) activée uniquement lorsqu'au moins un chrono tourne
   const hasAnyActiveTimer = useMemo(
@@ -315,10 +340,13 @@ export function ProjectWorkspacePage() {
       : []),
   ];
 
+  const showOfflineBanner =
+    connectionState === 'reconnecting' || connectionState === 'offline';
+
   return (
-    <div className="min-h-screen bg-canvas">
+    <div className="min-h-screen bg-canvas print:bg-white">
       {/* Barre supérieure */}
-      <header className="sticky top-0 z-30 border-b border-line bg-surface">
+      <header className="sticky top-0 z-30 border-b border-line bg-surface print:hidden">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <Button asChild variant="ghost" size="icon-sm" aria-label="Retour aux projets">
@@ -370,6 +398,20 @@ export function ProjectWorkspacePage() {
                 </button>
               </div>
             )}
+
+            {/* Point d'état de connexion visible sur mobile */}
+            <span
+              className={cn(
+                'h-2 w-2 rounded-full sm:hidden',
+                connected
+                  ? 'bg-emerald-500'
+                  : showOfflineBanner
+                    ? 'animate-pulse bg-amber-500'
+                    : 'bg-stone-300'
+              )}
+              title={connected ? 'Synchronisation temps réel active' : 'Hors ligne — reconnexion en cours…'}
+              aria-label={connected ? 'Connecté' : 'Hors ligne'}
+            />
 
             {/* Pile d'avatars en ligne (temps réel) */}
             <div className="hidden items-center gap-2 pr-1 sm:flex">
@@ -531,10 +573,46 @@ export function ProjectWorkspacePage() {
         </div>
       </header>
 
+      {/* Bandeau discret de résilience réseau (masqué à l'impression) */}
+      {showOfflineBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-amber-200 bg-amber-50 print:hidden"
+        >
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs text-amber-900 sm:px-6">
+            <span className="inline-flex items-center gap-2 font-medium">
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              Hors ligne — reconnexion en cours…
+            </span>
+            <button
+              type="button"
+              onClick={reconnectNow}
+              className="rounded border border-amber-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100"
+            >
+              Réessayer
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!showOfflineBanner && reconnectedNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-emerald-200 bg-emerald-50 print:hidden"
+        >
+          <div className="mx-auto flex max-w-7xl items-center gap-2 px-4 py-1.5 text-xs font-medium text-emerald-900 sm:px-6">
+            <Wifi className="h-3.5 w-3.5 shrink-0" />
+            Connexion rétablie — données synchronisées
+          </div>
+        </div>
+      )}
+
       {/* Contenu principal */}
       <main
         className={cn(
-          'mx-auto px-4 sm:px-6',
+          'mx-auto px-4 sm:px-6 print:max-w-none print:p-0',
           activeTab === 'notes' || activeTab === 'boards'
             ? 'max-w-[1440px] py-5'
             : 'max-w-7xl py-8'
@@ -555,6 +633,9 @@ export function ProjectWorkspacePage() {
             onJumpToCalendar={() => setActiveTab('calendar')}
             onJumpToNotes={() => setActiveTab('notes')}
             onJumpToBoards={() => setActiveTab('boards')}
+            onJumpToJournal={
+              project.journalEnabled ? () => setActiveTab('journal') : undefined
+            }
             onJumpToMemberTasks={handleJumpToMemberTasks}
           />
         )}
@@ -581,6 +662,7 @@ export function ProjectWorkspacePage() {
             projectId={project.id}
             socket={socket}
             connected={connected}
+            reconnectSeq={reconnectSeq}
             onActiveNoteTitleChange={setActiveNoteTitle}
           />
         )}
@@ -590,17 +672,21 @@ export function ProjectWorkspacePage() {
             projectId={project.id}
             socket={socket}
             connected={connected}
+            reconnectSeq={reconnectSeq}
             currentUser={user}
             onActiveBoardTitleChange={setActiveBoardTitle}
           />
         )}
 
         {activeTab === 'journal' && (
-          <StagePlaceholderCard
-            icon={ScrollText}
-            title="Journal de Sprint & Transparence IA"
-            stage="Étape 4"
-            description="Le journal des décisions, le tableau de transparence IA à 5 colonnes et les exports Markdown / PDF propres seront livrés à l'Étape 4."
+          <JournalTab
+            project={project}
+            socket={socket}
+            currentUserId={user?.id}
+            reconnectSeq={reconnectSeq}
+            onCountsChanged={() => {
+              void loadProject();
+            }}
           />
         )}
       </main>
@@ -672,32 +758,5 @@ export function ProjectWorkspacePage() {
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-function StagePlaceholderCard({
-  icon: Icon,
-  title,
-  stage,
-  description,
-}: {
-  icon: typeof LayoutDashboard;
-  title: string;
-  stage: string;
-  description: string;
-}) {
-  return (
-    <Card>
-      <CardContent className="flex flex-col items-start gap-3 py-10">
-        <div className="flex items-center gap-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-md border border-line bg-subtle text-ink-secondary">
-            <Icon className="h-4 w-4" />
-          </div>
-          <Badge variant="neutral">{stage}</Badge>
-        </div>
-        <h2 className="text-lg font-semibold tracking-tight text-ink">{title}</h2>
-        <p className="max-w-2xl text-sm leading-relaxed text-ink-secondary">{description}</p>
-      </CardContent>
-    </Card>
   );
 }

@@ -25,6 +25,9 @@ import tasksRoutes from './tasks';
 import foldersRoutes from './folders';
 import notesRoutes from './notes';
 import boardsRoutes from './boards';
+import decisionsRoutes from './decisions';
+import aiLogsRoutes from './aiLogs';
+import journalRoutes from './journal';
 
 const router = Router();
 router.use(requireAuth);
@@ -479,6 +482,9 @@ router.use('/:projectId/tasks', tasksRoutes);
 router.use('/:projectId/folders', foldersRoutes);
 router.use('/:projectId/notes', notesRoutes);
 router.use('/:projectId/boards', boardsRoutes);
+router.use('/:projectId/decisions', decisionsRoutes);
+router.use('/:projectId/ai-logs', aiLogsRoutes);
+router.use('/:projectId/journal', journalRoutes);
 
 router.get('/:projectId/export-json', requireProjectMember, (req, res) => {
   const bundle = exportProjectBundle(req.params.projectId);

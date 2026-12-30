@@ -164,6 +164,7 @@ export interface DecisionLog {
   context: string;
   decision: string;
   authorId: string | null;
+  authorName?: string | null;
   decidedAt: string;
 }
 
@@ -173,6 +174,7 @@ export interface AiTransparencyLog {
   stepLabel: string;
   entryDate: string;
   memberId: string | null;
+  memberName?: string | null;
   promptText: string;
   aiFeedback: string;
   teamOutcome: AiOutcome;
@@ -201,7 +203,9 @@ export type ProjectRealtimeEvent =
   | 'timers:updated'
   | 'folders:updated'
   | 'notes:updated'
-  | 'boards:updated';
+  | 'boards:updated'
+  | 'decisions:updated'
+  | 'aiLogs:updated';
 
 export interface WhiteboardSummary {
   id: string;
@@ -252,6 +256,7 @@ export interface ProjectExportBundle {
     rseData: RseData;
   };
   membersSnapshot: Array<{
+    userId?: string;
     displayName: string;
     initials: string;
     avatarColor: string;
@@ -280,6 +285,7 @@ export interface ProjectExportBundle {
   }>;
   timeEntries: Array<{
     taskId: string;
+    userId?: string | null;
     startedAt: string;
     endedAt: string | null;
     durationMinutes: number;
@@ -310,11 +316,15 @@ export interface ProjectExportBundle {
     title: string;
     context: string;
     decision: string;
+    authorId?: string | null;
+    authorName?: string | null;
     decidedAt: string;
   }>;
   aiTransparencyLogs: Array<{
     stepLabel: string;
     entryDate: string;
+    memberId?: string | null;
+    memberName?: string | null;
     promptText: string;
     aiFeedback: string;
     teamOutcome: AiOutcome;
