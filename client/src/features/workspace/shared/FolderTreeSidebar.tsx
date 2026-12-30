@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  FilePlus2,
   Folder as FolderIcon,
   FolderInput,
   FolderOpen,
@@ -9,6 +10,7 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
+  Plus,
   Search,
   Trash2,
   X,
@@ -43,16 +45,28 @@ export interface TreeSidebarItem {
   subtitle?: string;
 }
 
+export interface TreeItemTemplateOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
 interface FolderTreeSidebarProps {
   title: string;
   folders: Folder[];
   items: TreeSidebarItem[];
   selectedItemId: string | null;
+  selectedFolderId?: string | null;
   itemIcon: React.ReactNode;
   emptyLabel: string;
   headerActions?: React.ReactNode;
   searchPlaceholder?: string;
+  createItemLabel?: string;
+  itemTemplates?: readonly TreeItemTemplateOption[];
   onSelectItem: (itemId: string) => void;
+  onSelectFolder?: (folderId: string | null) => void;
+  onQuickCreateItem?: (folderId: string | null) => Promise<void>;
+  onCreateItemFromTemplate?: (templateId: string, folderId: string | null) => Promise<void>;
   onCreateFolder: (name: string, parentId: string | null) => Promise<void>;
   onRenameFolder: (folderId: string, name: string) => Promise<void>;
   onMoveFolder: (folderId: string, parentId: string | null) => Promise<void>;
@@ -77,11 +91,17 @@ export function FolderTreeSidebar({
   folders,
   items,
   selectedItemId,
+  selectedFolderId = null,
   itemIcon,
   emptyLabel,
   headerActions,
   searchPlaceholder = 'Rechercher…',
+  createItemLabel = 'Nouvel élément',
+  itemTemplates,
   onSelectItem,
+  onSelectFolder,
+  onQuickCreateItem,
+  onCreateItemFromTemplate,
   onCreateFolder,
   onRenameFolder,
   onMoveFolder,
@@ -99,6 +119,12 @@ export function FolderTreeSidebar({
   const [nameInput, setNameInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [quickCreatingFolderId, setQuickCreatingFolderId] = useState<string | null>(null);
+
+  // Renommage inline d'une page/note
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const cancelInlineEditRef = useRef(false);
 
   // Déplier automatiquement les dossiers racine lors du premier chargement
   if (!hasInitializedExpansion && folders.length > 0) {
@@ -228,6 +254,60 @@ export function FolderTreeSidebar({
     });
   };
 
+  const expandFolder = (folderId: string) => {
+    setExpandedIds((prev) => {
+      if (prev.has(folderId)) return prev;
+      const next = new Set(prev);
+      next.add(folderId);
+      return next;
+    });
+  };
+
+  const handleQuickCreateInFolder = async (folderId: string) => {
+    if (!onQuickCreateItem || quickCreatingFolderId) return;
+    setQuickCreatingFolderId(folderId);
+    try {
+      onSelectFolder?.(folderId);
+      expandFolder(folderId);
+      await onQuickCreateItem(folderId);
+    } finally {
+      setQuickCreatingFolderId(null);
+    }
+  };
+
+  const handleCreateTemplateInFolder = async (templateId: string, folderId: string) => {
+    if (!onCreateItemFromTemplate || quickCreatingFolderId) return;
+    setQuickCreatingFolderId(folderId);
+    try {
+      onSelectFolder?.(folderId);
+      expandFolder(folderId);
+      await onCreateItemFromTemplate(templateId, folderId);
+    } finally {
+      setQuickCreatingFolderId(null);
+    }
+  };
+
+  const startInlineRename = (item: TreeSidebarItem) => {
+    cancelInlineEditRef.current = false;
+    setEditingItemId(item.id);
+    setEditingTitle(item.title);
+  };
+
+  const commitInlineRename = async (item: TreeSidebarItem) => {
+    if (cancelInlineEditRef.current) {
+      cancelInlineEditRef.current = false;
+      return;
+    }
+    const trimmed = editingTitle.trim();
+    setEditingItemId(null);
+    if (!trimmed || trimmed === item.title) return;
+    try {
+      await onRenameItem(item.id, trimmed);
+    } catch {
+      // Erreur gérée silencieusement ; le titre précédent reste affiché
+    }
+  };
+
   const openModal = (next: ModalState) => {
     setModalError(null);
     if (next?.kind === 'create-folder') {
@@ -255,7 +335,7 @@ export function FolderTreeSidebar({
         }
         await onCreateFolder(trimmed, modal.parentId);
         if (modal.parentId) {
-          setExpandedIds((prev) => new Set(prev).add(modal.parentId!));
+          expandFolder(modal.parentId);
         }
       } else if (modal.kind === 'rename-folder') {
         const trimmed = nameInput.trim();
@@ -287,76 +367,140 @@ export function FolderTreeSidebar({
   const renderItem = (item: TreeSidebarItem, depth: number) => {
     if (visibleItems && !visibleItems.has(item.id)) return null;
     const isSelected = selectedItemId === item.id;
+    const isEditing = editingItemId === item.id;
 
     return (
       <div
         key={item.id}
         className={cn(
-          'group flex items-center gap-1 rounded-md pr-1 text-sm transition-colors',
+          'group flex items-center gap-0.5 rounded-md pr-1 text-sm transition-colors',
           isSelected
             ? 'bg-stone-200/75 font-medium text-ink'
             : 'text-ink-secondary hover:bg-subtle hover:text-ink'
         )}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
       >
-        <button
-          type="button"
-          onClick={() => onSelectItem(item.id)}
-          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left"
-        >
-          <span className="shrink-0 text-ink-muted">{itemIcon}</span>
-          <span className="truncate">{item.title}</span>
-        </button>
+        {isEditing ? (
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-1 pr-1">
+            <span className="shrink-0 text-ink-muted">{itemIcon}</span>
+            <input
+              autoFocus
+              value={editingTitle}
+              onChange={(e) => setEditingTitle(e.target.value)}
+              onBlur={() => void commitInlineRename(item)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void commitInlineRename(item);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  cancelInlineEditRef.current = true;
+                  setEditingItemId(null);
+                }
+              }}
+              maxLength={160}
+              aria-label="Nouveau titre"
+              className="h-6 min-w-0 flex-1 rounded border border-stone-400 bg-surface px-1.5 text-sm font-normal text-ink focus:outline-none focus:ring-1 focus:ring-stone-300"
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              onSelectFolder?.(item.folderId);
+              onSelectItem(item.id);
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              startInlineRename(item);
+            }}
+            title={`${item.title} (double-clic pour renommer)`}
+            className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left"
+          >
+            <span className="shrink-0 text-ink-muted">{itemIcon}</span>
+            <span className="truncate">{item.title}</span>
+          </button>
+        )}
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+        {!isEditing && (
+          <div
+            className={cn(
+              'flex shrink-0 items-center transition-opacity',
+              isSelected
+                ? 'opacity-100'
+                : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'
+            )}
+          >
             <button
               type="button"
-              aria-label={`Actions pour ${item.title}`}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-muted opacity-0 transition-opacity hover:bg-stone-200/80 hover:text-ink focus:opacity-100 group-hover:opacity-100"
+              onClick={() => startInlineRename(item)}
+              title="Renommer"
+              aria-label={`Renommer ${item.title}`}
+              className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-stone-200/80 hover:text-ink"
             >
-              <MoreHorizontal className="h-3.5 w-3.5" />
+              <Pencil className="h-3 w-3" />
             </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem onSelect={() => openModal({ kind: 'rename-item', item })}>
-              <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
-              Renommer
-            </DropdownMenuItem>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-sm text-ink outline-none focus:bg-subtle">
-                <FolderInput className="h-3.5 w-3.5 text-ink-secondary" />
-                Déplacer vers…
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="z-50 max-h-60 min-w-[180px] overflow-y-auto rounded-md border border-line bg-surface p-1 shadow-sm">
-                <DropdownMenuItem
-                  disabled={item.folderId === null}
-                  onSelect={() => void onMoveItem(item.id, null)}
-                >
-                  Racine (sans dossier)
-                </DropdownMenuItem>
-                {folderOptions.length > 0 && <DropdownMenuSeparator />}
-                {folderOptions.map((opt) => (
-                  <DropdownMenuItem
-                    key={opt.id}
-                    disabled={item.folderId === opt.id}
-                    onSelect={() => void onMoveItem(item.id, opt.id)}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="text-red-700 focus:bg-red-50 focus:text-red-800"
-              onSelect={() => openModal({ kind: 'delete-item', item })}
+            <button
+              type="button"
+              onClick={() => openModal({ kind: 'delete-item', item })}
+              title="Supprimer"
+              aria-label={`Supprimer ${item.title}`}
+              className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-red-50 hover:text-red-700"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              Supprimer
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              <Trash2 className="h-3 w-3" />
+            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`Plus d'actions pour ${item.title}`}
+                  title="Déplacer ou plus d'actions"
+                  className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-stone-200/80 hover:text-ink"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuItem onSelect={() => openModal({ kind: 'rename-item', item })}>
+                  <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
+                  Renommer
+                </DropdownMenuItem>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger className="flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-sm text-ink outline-none focus:bg-subtle">
+                    <FolderInput className="h-3.5 w-3.5 text-ink-secondary" />
+                    Déplacer vers…
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="z-50 max-h-60 min-w-[180px] overflow-y-auto rounded-md border border-line bg-surface p-1 shadow-sm">
+                    <DropdownMenuItem
+                      disabled={item.folderId === null}
+                      onSelect={() => void onMoveItem(item.id, null)}
+                    >
+                      Racine (sans dossier)
+                    </DropdownMenuItem>
+                    {folderOptions.length > 0 && <DropdownMenuSeparator />}
+                    {folderOptions.map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.id}
+                        disabled={item.folderId === opt.id}
+                        onSelect={() => void onMoveItem(item.id, opt.id)}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  className="text-red-700 focus:bg-red-50 focus:text-red-800"
+                  onSelect={() => openModal({ kind: 'delete-item', item })}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Supprimer
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
       </div>
     );
   };
@@ -364,51 +508,95 @@ export function FolderTreeSidebar({
   const renderFolder = (folder: Folder, depth: number) => {
     if (visibleFolders && !visibleFolders.has(folder.id)) return null;
     const isExpanded = Boolean(normalizedQuery) || expandedIds.has(folder.id);
+    const isFolderSelected = selectedFolderId === folder.id;
     const childFolders = childrenByParent.get(folder.id) ?? [];
     const folderItems = itemsByFolder.get(folder.id) ?? [];
     const totalCount = totalCountByFolder.get(folder.id) ?? 0;
     const excludedIds = getDescendantIds(folder.id);
+    const isCreatingHere = quickCreatingFolderId === folder.id;
 
     return (
       <div key={folder.id}>
         <div
-          className="group flex items-center gap-0.5 rounded-md pr-1 text-sm text-ink transition-colors hover:bg-subtle"
-          style={{ paddingLeft: `${depth * 14 + 4}px` }}
+          className={cn(
+            'group flex items-center gap-0.5 rounded-md pr-1 text-sm transition-colors',
+            isFolderSelected ? 'bg-stone-100 text-ink' : 'text-ink hover:bg-subtle'
+          )}
+          style={{ paddingLeft: `${depth * 14 + 2}px` }}
         >
+          {/* Bouton flèche DÉDIÉ : seul élément qui ouvre ou ferme le dossier */}
           <button
             type="button"
             onClick={() => toggleFolder(folder.id)}
-            className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left"
+            aria-label={isExpanded ? `Replier ${folder.name}` : `Déplier ${folder.name}`}
+            aria-expanded={isExpanded}
+            title={isExpanded ? 'Replier le dossier' : 'Déplier le dossier'}
+            className="flex h-7 w-6 shrink-0 items-center justify-center rounded text-ink-muted transition-colors hover:bg-stone-200/80 hover:text-ink"
           >
-            <span className="flex h-4 w-4 shrink-0 items-center justify-center text-ink-muted">
-              {isExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
-            </span>
             {isExpanded ? (
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+              <ChevronDown className="h-3.5 w-3.5" />
             ) : (
-              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+              <ChevronRight className="h-3.5 w-3.5" />
             )}
-            <span className="truncate font-medium text-ink">{folder.name}</span>
-            <span className="ml-auto shrink-0 pr-1 text-[11px] tabular-nums text-ink-muted">
-              {totalCount}
-            </span>
           </button>
 
+          {/* Clic sur le nom / icône : sélectionne le dossier et ouvre son menu de modification */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label={`Actions pour le dossier ${folder.name}`}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-muted opacity-0 transition-opacity hover:bg-stone-200/80 hover:text-ink focus:opacity-100 group-hover:opacity-100"
+                onClick={() => onSelectFolder?.(folder.id)}
+                title={`${folder.name} — cliquer pour ajouter ou modifier`}
+                className="flex min-w-0 flex-1 items-center gap-1.5 rounded py-1.5 pr-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-stone-300"
               >
-                <MoreHorizontal className="h-3.5 w-3.5" />
+                {isExpanded ? (
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                ) : (
+                  <FolderIcon className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                )}
+                <span className="truncate font-medium text-ink">{folder.name}</span>
+                <span className="ml-auto shrink-0 text-[11px] tabular-nums text-ink-muted">
+                  {totalCount}
+                </span>
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuContent align="start" className="w-60">
+              {onQuickCreateItem && (
+                <DropdownMenuItem
+                  onSelect={() => void handleQuickCreateInFolder(folder.id)}
+                >
+                  <FilePlus2 className="h-3.5 w-3.5 text-ink-secondary" />
+                  {createItemLabel} ici
+                </DropdownMenuItem>
+              )}
+
+              {itemTemplates && itemTemplates.length > 0 && onCreateItemFromTemplate && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger className="flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-sm text-ink outline-none focus:bg-subtle">
+                    <Plus className="h-3.5 w-3.5 text-ink-secondary" />
+                    Depuis un modèle…
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="z-50 w-64 rounded-md border border-line bg-surface p-1 shadow-sm">
+                    {itemTemplates.map((tpl) => (
+                      <DropdownMenuItem
+                        key={tpl.id}
+                        className="flex flex-col items-start gap-0.5 py-2"
+                        onSelect={() => void handleCreateTemplateInFolder(tpl.id, folder.id)}
+                      >
+                        <span className="text-sm font-medium text-ink">{tpl.label}</span>
+                        {tpl.description && (
+                          <span className="text-xs text-ink-muted">{tpl.description}</span>
+                        )}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
+
+              {(onQuickCreateItem || (itemTemplates && itemTemplates.length > 0)) && (
+                <DropdownMenuSeparator />
+              )}
+
               <DropdownMenuItem
                 onSelect={() => openModal({ kind: 'create-folder', parentId: folder.id })}
               >
@@ -417,7 +605,7 @@ export function FolderTreeSidebar({
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => openModal({ kind: 'rename-folder', folder })}>
                 <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
-                Renommer
+                Renommer le dossier
               </DropdownMenuItem>
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger className="flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-sm text-ink outline-none focus:bg-subtle">
@@ -455,6 +643,20 @@ export function FolderTreeSidebar({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {/* Bouton + rapide directement sur le dossier */}
+          {onQuickCreateItem && (
+            <button
+              type="button"
+              disabled={isCreatingHere}
+              onClick={() => void handleQuickCreateInFolder(folder.id)}
+              title={`${createItemLabel} dans « ${folder.name} »`}
+              aria-label={`${createItemLabel} dans ${folder.name}`}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-muted transition-colors hover:bg-stone-200/80 hover:text-ink disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         {isExpanded && (
@@ -462,12 +664,25 @@ export function FolderTreeSidebar({
             {childFolders.map((child) => renderFolder(child, depth + 1))}
             {folderItems.map((item) => renderItem(item, depth + 1))}
             {!normalizedQuery && childFolders.length === 0 && folderItems.length === 0 && (
-              <p
-                className="py-1 text-xs italic text-ink-muted"
-                style={{ paddingLeft: `${(depth + 1) * 14 + 12}px` }}
-              >
-                Dossier vide
-              </p>
+              onQuickCreateItem ? (
+                <button
+                  type="button"
+                  onClick={() => void handleQuickCreateInFolder(folder.id)}
+                  disabled={isCreatingHere}
+                  className="flex w-full items-center gap-1.5 rounded py-1 text-left text-xs text-ink-muted transition-colors hover:bg-subtle hover:text-ink"
+                  style={{ paddingLeft: `${(depth + 1) * 14 + 12}px` }}
+                >
+                  <Plus className="h-3 w-3 shrink-0" />
+                  <span>Ajouter ici</span>
+                </button>
+              ) : (
+                <p
+                  className="py-1 text-xs italic text-ink-muted"
+                  style={{ paddingLeft: `${(depth + 1) * 14 + 12}px` }}
+                >
+                  Dossier vide
+                </p>
+              )
             )}
           </div>
         )}
@@ -556,7 +771,12 @@ export function FolderTreeSidebar({
             {rootFolders.map((folder) => renderFolder(folder, 0))}
 
             {rootItems.length > 0 && (
-              <div className={cn('space-y-0.5', rootFolders.length > 0 && 'mt-2 border-t border-line pt-2')}>
+              <div
+                className={cn(
+                  'space-y-0.5',
+                  rootFolders.length > 0 && 'mt-2 border-t border-line pt-2'
+                )}
+              >
                 {rootItems.map((item) => renderItem(item, 0))}
               </div>
             )}
@@ -566,6 +786,11 @@ export function FolderTreeSidebar({
             )}
           </>
         )}
+      </div>
+
+      {/* Astuce discrète */}
+      <div className="border-t border-line bg-canvas/60 px-3 py-1.5 text-[10px] text-ink-muted">
+        Flèche : ouvrir/fermer · Clic dossier : actions · Double-clic page : renommer
       </div>
 
       {/* Modales création / renommage / suppression */}

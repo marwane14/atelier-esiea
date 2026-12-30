@@ -34,6 +34,7 @@ export function BoardsTab({
   const [folders, setFolders] = useState<Folder[]>([]);
   const [boards, setBoards] = useState<WhiteboardSummary[]>([]);
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -102,10 +103,13 @@ export function BoardsTab({
     return () => onActiveBoardTitleChange?.(undefined);
   }, [selectedBoard?.title, onActiveBoardTitleChange]);
 
-  const handleCreateBoard = async () => {
+  const handleCreateBoard = async (explicitFolderId?: string | null) => {
     setCreating(true);
     try {
-      const targetFolderId = selectedBoard?.folderId ?? null;
+      const targetFolderId =
+        explicitFolderId !== undefined
+          ? explicitFolderId
+          : (selectedFolderId ?? selectedBoard?.folderId ?? null);
       const res = await apiRequest<{ board: Whiteboard }>(`/api/projects/${projectId}/boards`, {
         method: 'POST',
         body: JSON.stringify({
@@ -124,6 +128,7 @@ export function BoardsTab({
         updatedAt: res.board.updatedAt,
       };
       setBoards((prev) => [summary, ...prev.filter((b) => b.id !== summary.id)]);
+      setSelectedFolderId(summary.folderId);
       setSelectedBoardId(summary.id);
     } finally {
       setCreating(false);
@@ -162,6 +167,9 @@ export function BoardsTab({
 
   const handleDeleteFolder = async (folderId: string) => {
     await apiRequest(`/api/projects/${projectId}/folders/${folderId}`, { method: 'DELETE' });
+    if (selectedFolderId === folderId) {
+      setSelectedFolderId(null);
+    }
     await loadData();
   };
 
@@ -210,9 +218,11 @@ export function BoardsTab({
           folders={folders}
           items={sidebarItems}
           selectedItemId={selectedBoardId}
+          selectedFolderId={selectedFolderId}
           itemIcon={<PenTool className="h-3.5 w-3.5" />}
           emptyLabel="Aucun tableau blanc pour l'instant."
           searchPlaceholder="Filtrer tableaux & dossiers…"
+          createItemLabel="Nouveau tableau"
           className="w-full lg:h-[calc(100vh-11.5rem)] lg:w-64 lg:min-h-[600px]"
           headerActions={
             <Button
@@ -226,6 +236,8 @@ export function BoardsTab({
             </Button>
           }
           onSelectItem={setSelectedBoardId}
+          onSelectFolder={setSelectedFolderId}
+          onQuickCreateItem={(folderId) => handleCreateBoard(folderId)}
           onCreateFolder={handleCreateFolder}
           onRenameFolder={handleRenameFolder}
           onMoveFolder={handleMoveFolder}

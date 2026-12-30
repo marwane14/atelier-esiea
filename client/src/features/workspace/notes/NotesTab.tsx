@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Socket } from 'socket.io-client';
-import { ChevronDown, FilePlus2, FileText } from 'lucide-react';
+import { ChevronDown, FilePlus2, FileText, X } from 'lucide-react';
 import {
   NOTE_TEMPLATES,
   type Folder,
@@ -38,6 +38,7 @@ export function NotesTab({
   const [folders, setFolders] = useState<Folder[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -103,15 +104,26 @@ export function NotesTab({
     [notes, selectedNoteId]
   );
 
+  const selectedFolder = useMemo(
+    () => folders.find((f) => f.id === selectedFolderId) ?? null,
+    [folders, selectedFolderId]
+  );
+
   useEffect(() => {
     onActiveNoteTitleChange?.(selectedNote?.title);
     return () => onActiveNoteTitleChange?.(undefined);
   }, [selectedNote?.title, onActiveNoteTitleChange]);
 
-  const handleCreateNote = async (templateId: NoteTemplateDefinition['id']) => {
+  const handleCreateNote = async (
+    templateId: NoteTemplateDefinition['id'],
+    explicitFolderId?: string | null
+  ) => {
     setCreating(true);
     try {
-      const targetFolderId = selectedNote?.folderId ?? null;
+      const targetFolderId =
+        explicitFolderId !== undefined
+          ? explicitFolderId
+          : (selectedFolderId ?? selectedNote?.folderId ?? null);
       const res = await apiRequest<{ note: Note }>(`/api/projects/${projectId}/notes`, {
         method: 'POST',
         body: JSON.stringify({
@@ -120,6 +132,7 @@ export function NotesTab({
         }),
       });
       setNotes((prev) => [res.note, ...prev.filter((n) => n.id !== res.note.id)]);
+      setSelectedFolderId(res.note.folderId);
       setSelectedNoteId(res.note.id);
     } finally {
       setCreating(false);
@@ -158,6 +171,9 @@ export function NotesTab({
 
   const handleDeleteFolder = async (folderId: string) => {
     await apiRequest(`/api/projects/${projectId}/folders/${folderId}`, { method: 'DELETE' });
+    if (selectedFolderId === folderId) {
+      setSelectedFolderId(null);
+    }
     await loadData();
   };
 
@@ -206,36 +222,75 @@ export function NotesTab({
           folders={folders}
           items={sidebarItems}
           selectedItemId={selectedNoteId}
+          selectedFolderId={selectedFolderId}
           itemIcon={<FileText className="h-3.5 w-3.5" />}
           emptyLabel="Aucune note pour l'instant."
           searchPlaceholder="Filtrer notes & dossiers…"
+          createItemLabel="Nouvelle note"
+          itemTemplates={NOTE_TEMPLATES}
           className="w-full lg:h-[calc(100vh-11.5rem)] lg:w-72 lg:min-h-[600px]"
           headerActions={
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button size="sm" className="w-full justify-between" disabled={creating}>
-                  <span className="inline-flex items-center gap-1.5">
-                    <FilePlus2 className="h-3.5 w-3.5" />
-                    {creating ? 'Création…' : 'Nouvelle note'}
-                  </span>
-                  <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+            <div className="space-y-1.5">
+              <div className="flex items-stretch">
+                <Button
+                  size="sm"
+                  className="flex-1 justify-start rounded-r-none"
+                  disabled={creating}
+                  onClick={() => void handleCreateNote('blank')}
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" />
+                  {creating ? 'Création…' : 'Nouvelle note'}
                 </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-72">
-                {NOTE_TEMPLATES.map((tpl) => (
-                  <DropdownMenuItem
-                    key={tpl.id}
-                    className="flex flex-col items-start gap-0.5 py-2"
-                    onSelect={() => void handleCreateNote(tpl.id)}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      disabled={creating}
+                      aria-label="Choisir un modèle de note"
+                      title="Créer depuis un modèle"
+                      className="rounded-l-none border-l border-stone-700 px-2"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-72">
+                    {NOTE_TEMPLATES.map((tpl) => (
+                      <DropdownMenuItem
+                        key={tpl.id}
+                        className="flex flex-col items-start gap-0.5 py-2"
+                        onSelect={() => void handleCreateNote(tpl.id)}
+                      >
+                        <span className="text-sm font-medium text-ink">{tpl.label}</span>
+                        <span className="text-xs text-ink-muted">{tpl.description}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {selectedFolder && (
+                <div className="flex items-center justify-between gap-1 rounded border border-line bg-canvas px-2 py-1 text-[11px] text-ink-secondary">
+                  <span className="truncate">
+                    Dossier : <strong className="font-medium text-ink">{selectedFolder.name}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFolderId(null)}
+                    title="Revenir à la racine"
+                    aria-label="Effacer le dossier cible"
+                    className="shrink-0 text-ink-muted hover:text-ink"
                   >
-                    <span className="text-sm font-medium text-ink">{tpl.label}</span>
-                    <span className="text-xs text-ink-muted">{tpl.description}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+            </div>
           }
           onSelectItem={setSelectedNoteId}
+          onSelectFolder={setSelectedFolderId}
+          onQuickCreateItem={(folderId) => handleCreateNote('blank', folderId)}
+          onCreateItemFromTemplate={(templateId, folderId) =>
+            handleCreateNote(templateId as NoteTemplateDefinition['id'], folderId)
+          }
           onCreateFolder={handleCreateFolder}
           onRenameFolder={handleRenameFolder}
           onMoveFolder={handleMoveFolder}
