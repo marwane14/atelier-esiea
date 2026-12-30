@@ -6,6 +6,12 @@ import {
   ESIEA_NOTE_FOLDERS,
   ESIEA_SPRINT_TASKS,
   ESIEA_WELCOME_NOTE_MD,
+  addDaysIso,
+  getDefaultSprintStartDate,
+  getMondayOfWeekIso,
+  isValidIsoDate,
+  todayIsoDate,
+  type CalendarHorizon,
   type TemplateType,
 } from '@atelier/shared';
 import { db, runInTransaction } from '../db';
@@ -33,6 +39,8 @@ export interface CreateProjectParams {
   description: string;
   templateType: TemplateType;
   ownerUserId: string;
+  calendarStartDate?: string;
+  calendarHorizon?: CalendarHorizon;
 }
 
 export function createProjectWithTemplate(params: CreateProjectParams): string {
@@ -42,6 +50,14 @@ export function createProjectWithTemplate(params: CreateProjectParams): string {
   const inviteCode = generateInviteCode(isSprint ? 'ESIEA' : 'ATEL');
   const rseEnabled = isSprint ? 1 : 0;
   const journalEnabled = isSprint ? 1 : 0;
+  const calendarStartDate =
+    params.calendarStartDate && isValidIsoDate(params.calendarStartDate)
+      ? params.calendarStartDate
+      : isSprint
+        ? getDefaultSprintStartDate()
+        : getMondayOfWeekIso(todayIsoDate());
+  const calendarHorizon: CalendarHorizon =
+    params.calendarHorizon ?? (isSprint ? 'week' : 'month');
   const rseDataJson = JSON.stringify(
     isSprint ? DEFAULT_ESIEA_RSE_DATA : DEFAULT_STANDARD_RSE_DATA
   );
@@ -50,8 +66,9 @@ export function createProjectWithTemplate(params: CreateProjectParams): string {
     db.prepare(
       `INSERT INTO projects (
         id, name, description, template_type, invite_code,
-        rse_enabled, journal_enabled, rse_data_json, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        rse_enabled, journal_enabled, calendar_start_date, calendar_horizon,
+        rse_data_json, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       projectId,
       params.name,
@@ -60,6 +77,8 @@ export function createProjectWithTemplate(params: CreateProjectParams): string {
       inviteCode,
       rseEnabled,
       journalEnabled,
+      calendarStartDate,
+      calendarHorizon,
       rseDataJson,
       params.ownerUserId,
       now
@@ -73,9 +92,9 @@ export function createProjectWithTemplate(params: CreateProjectParams): string {
     if (isSprint) {
       const insertTask = db.prepare(
         `INSERT INTO tasks (
-          id, project_id, day_index, day_label, start_time, end_time,
+          id, project_id, day_index, day_label, task_date, start_time, end_time,
           title, description, status, planned_minutes, logged_minutes, position, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, 0, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, 0, ?, ?)`
       );
 
       ESIEA_SPRINT_TASKS.forEach((task, index) => {
@@ -84,6 +103,7 @@ export function createProjectWithTemplate(params: CreateProjectParams): string {
           projectId,
           task.dayIndex,
           task.dayLabel,
+          addDaysIso(calendarStartDate, task.dayIndex - 1),
           task.startTime,
           task.endTime,
           task.title,

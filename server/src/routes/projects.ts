@@ -1,14 +1,19 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import type {
-  ProjectCounts,
-  ProjectDetail,
-  ProjectMember,
-  ProjectSummary,
-  RseData,
+import {
+  DEFAULT_ESIEA_SPRINT_START_DATE,
+  addDaysIso,
+  diffDaysIso,
+  isValidIsoDate,
+  type CalendarHorizon,
+  type ProjectCounts,
+  type ProjectDetail,
+  type ProjectMember,
+  type ProjectSummary,
+  type RseData,
 } from '@atelier/shared';
-import { db } from '../db';
+import { db, runInTransaction } from '../db';
 import { requireAuth, requireProjectMember } from '../auth/middleware';
 import { emitProjectEvent } from '../realtime';
 import { createProjectWithTemplate, generateInviteCode } from '../services/projectTemplate';
@@ -32,10 +37,17 @@ import journalRoutes from './journal';
 const router = Router();
 router.use(requireAuth);
 
+const isoDateSchema = z
+  .string()
+  .trim()
+  .refine(isValidIsoDate, 'Date invalide (format attendu : AAAA-MM-JJ).');
+
 const createProjectSchema = z.object({
   name: z.string().trim().min(2, 'Le nom du projet doit contenir au moins 2 caractères.').max(120),
   description: z.string().trim().max(1000).optional().default(''),
   templateType: z.enum(['standard', 'esiea_sprint']),
+  calendarStartDate: isoDateSchema.optional(),
+  calendarHorizon: z.enum(['week', 'month']).optional(),
 });
 
 const joinProjectSchema = z.object({
@@ -47,6 +59,9 @@ const updateProjectSchema = z.object({
   description: z.string().trim().max(1000).optional(),
   rseEnabled: z.boolean().optional(),
   journalEnabled: z.boolean().optional(),
+  calendarStartDate: isoDateSchema.optional(),
+  calendarHorizon: z.enum(['week', 'month']).optional(),
+  shiftTaskDates: z.boolean().optional(),
 });
 
 const updateRseSchema = z.object({
@@ -171,7 +186,8 @@ function getProjectDetail(projectId: string, role: 'owner' | 'member'): ProjectD
   const row = db
     .prepare(
       `SELECT id, name, description, template_type, invite_code,
-              rse_enabled, journal_enabled, rse_data_json, created_by, created_at
+              rse_enabled, journal_enabled, calendar_start_date, calendar_horizon,
+              rse_data_json, created_by, created_at
        FROM projects WHERE id = ?`
     )
     .get(projectId) as
@@ -183,6 +199,8 @@ function getProjectDetail(projectId: string, role: 'owner' | 'member'): ProjectD
         invite_code: string;
         rse_enabled: number;
         journal_enabled: number;
+        calendar_start_date: string | null;
+        calendar_horizon: CalendarHorizon | null;
         rse_data_json: string;
         created_by: string;
         created_at: string;
@@ -199,6 +217,11 @@ function getProjectDetail(projectId: string, role: 'owner' | 'member'): ProjectD
     inviteCode: row.invite_code,
     rseEnabled: row.rse_enabled === 1,
     journalEnabled: row.journal_enabled === 1,
+    calendarStartDate:
+      row.calendar_start_date && isValidIsoDate(row.calendar_start_date)
+        ? row.calendar_start_date
+        : DEFAULT_ESIEA_SPRINT_START_DATE,
+    calendarHorizon: row.calendar_horizon === 'month' ? 'month' : 'week',
     rseData: parseRseData(row.rse_data_json),
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -219,7 +242,8 @@ router.get('/', (req, res) => {
   const rows = db
     .prepare(
       `SELECT p.id, p.name, p.description, p.template_type, p.invite_code,
-              p.rse_enabled, p.journal_enabled, p.created_by, p.created_at, pm.role
+              p.rse_enabled, p.journal_enabled, p.calendar_start_date, p.calendar_horizon,
+              p.created_by, p.created_at, pm.role
        FROM projects p
        JOIN project_members pm ON pm.project_id = p.id
        WHERE pm.user_id = ?
@@ -233,6 +257,8 @@ router.get('/', (req, res) => {
     invite_code: string;
     rse_enabled: number;
     journal_enabled: number;
+    calendar_start_date: string | null;
+    calendar_horizon: CalendarHorizon | null;
     created_by: string;
     created_at: string;
     role: 'owner' | 'member';
@@ -246,6 +272,11 @@ router.get('/', (req, res) => {
     inviteCode: row.invite_code,
     rseEnabled: row.rse_enabled === 1,
     journalEnabled: row.journal_enabled === 1,
+    calendarStartDate:
+      row.calendar_start_date && isValidIsoDate(row.calendar_start_date)
+        ? row.calendar_start_date
+        : DEFAULT_ESIEA_SPRINT_START_DATE,
+    calendarHorizon: row.calendar_horizon === 'month' ? 'month' : 'week',
     createdBy: row.created_by,
     createdAt: row.created_at,
     role: row.role,
@@ -268,6 +299,8 @@ router.post('/', (req, res) => {
     description: parsed.data.description,
     templateType: parsed.data.templateType,
     ownerUserId: req.user!.id,
+    calendarStartDate: parsed.data.calendarStartDate,
+    calendarHorizon: parsed.data.calendarHorizon,
   });
 
   const project = getProjectDetail(projectId, 'owner');
@@ -344,15 +377,32 @@ router.patch('/:projectId', requireProjectMember, (req, res) => {
   }
 
   const current = db
-    .prepare('SELECT name, description, rse_enabled, journal_enabled FROM projects WHERE id = ?')
+    .prepare(
+      `SELECT name, description, rse_enabled, journal_enabled, calendar_start_date, calendar_horizon
+       FROM projects WHERE id = ?`
+    )
     .get(req.params.projectId) as
-    | { name: string; description: string; rse_enabled: number; journal_enabled: number }
+    | {
+        name: string;
+        description: string;
+        rse_enabled: number;
+        journal_enabled: number;
+        calendar_start_date: string | null;
+        calendar_horizon: CalendarHorizon | null;
+      }
     | undefined;
 
   if (!current) {
     res.status(404).json({ error: 'Projet introuvable.' });
     return;
   }
+
+  const currentStartDate =
+    current.calendar_start_date && isValidIsoDate(current.calendar_start_date)
+      ? current.calendar_start_date
+      : DEFAULT_ESIEA_SPRINT_START_DATE;
+  const currentHorizon: CalendarHorizon =
+    current.calendar_horizon === 'month' ? 'month' : 'week';
 
   const nextName = parsed.data.name ?? current.name;
   const nextDescription = parsed.data.description ?? current.description;
@@ -364,18 +414,61 @@ router.patch('/:projectId', requireProjectMember, (req, res) => {
       : parsed.data.journalEnabled
         ? 1
         : 0;
+  const nextStartDate = parsed.data.calendarStartDate ?? currentStartDate;
+  const nextHorizon = parsed.data.calendarHorizon ?? currentHorizon;
+  const shouldShiftTasks =
+    Boolean(parsed.data.shiftTaskDates) && nextStartDate !== currentStartDate;
 
-  db.prepare(
-    `UPDATE projects
-     SET name = ?, description = ?, rse_enabled = ?, journal_enabled = ?
-     WHERE id = ?`
-  ).run(nextName, nextDescription, nextRse, nextJournal, req.params.projectId);
+  runInTransaction(() => {
+    db.prepare(
+      `UPDATE projects
+       SET name = ?, description = ?, rse_enabled = ?, journal_enabled = ?,
+           calendar_start_date = ?, calendar_horizon = ?
+       WHERE id = ?`
+    ).run(
+      nextName,
+      nextDescription,
+      nextRse,
+      nextJournal,
+      nextStartDate,
+      nextHorizon,
+      req.params.projectId
+    );
+
+    if (shouldShiftTasks) {
+      const deltaDays = diffDaysIso(nextStartDate, currentStartDate);
+      const taskRows = db
+        .prepare('SELECT id, day_index, task_date FROM tasks WHERE project_id = ?')
+        .all(req.params.projectId) as Array<{
+        id: string;
+        day_index: number;
+        task_date: string | null;
+      }>;
+      const updateTask = db.prepare(
+        'UPDATE tasks SET task_date = ?, updated_at = ? WHERE id = ?'
+      );
+      const now = new Date().toISOString();
+      for (const task of taskRows) {
+        const baseDate =
+          task.task_date && isValidIsoDate(task.task_date)
+            ? task.task_date
+            : addDaysIso(currentStartDate, Math.max(0, Number(task.day_index) - 1));
+        updateTask.run(addDaysIso(baseDate, deltaDays), now, task.id);
+      }
+    }
+  });
 
   const project = getProjectDetail(req.params.projectId, req.projectRole!);
   emitProjectEvent(req.params.projectId, 'project:updated', {
     actorUserId: req.user!.id,
     reason: 'settings',
   });
+  if (shouldShiftTasks) {
+    emitProjectEvent(req.params.projectId, 'tasks:updated', {
+      actorUserId: req.user!.id,
+      reason: 'calendar_shifted',
+    });
+  }
   res.json({ project });
 });
 

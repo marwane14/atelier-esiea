@@ -1,18 +1,45 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CalendarDays, Plus, RotateCcw, Users } from 'lucide-react';
-import type { PresenceMember, ProjectMember, Task, TaskStatus } from '@atelier/shared';
+import {
+  CalendarDays,
+  CalendarRange,
+  ChevronLeft,
+  ChevronRight,
+  List,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
+  Users,
+} from 'lucide-react';
+import {
+  addDaysIso,
+  addMonthsIso,
+  formatFrenchFullDate,
+  formatFrenchMonthTitle,
+  formatFrenchWeekRange,
+  getMonthGridDatesIso,
+  getWeekDatesIso,
+  todayIsoDate,
+  type CalendarHorizon,
+  type CalendarViewMode,
+  type PresenceMember,
+  type ProjectDetail,
+  type Task,
+  type TaskStatus,
+} from '@atelier/shared';
 import { apiRequest } from '@/lib/api';
 import { cn, formatDuration, getTaskLiveLoggedMinutes } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { TaskRow } from './TaskRow';
 import { MemberOverviewView } from './MemberOverviewView';
 import { TaskFormDialog } from './TaskFormDialog';
+import { CalendarDayView, CalendarMonthView, CalendarWeekView } from './CalendarGridViews';
 
 interface CalendarTasksTabProps {
-  projectId: string;
-  members: ProjectMember[];
+  project: ProjectDetail;
   onlineMembers: PresenceMember[];
   tasks: Task[];
   currentUserId?: string;
@@ -20,11 +47,11 @@ interface CalendarTasksTabProps {
   initialMemberFilter?: string | null;
   onConsumeInitialMemberFilter?: () => void;
   onTasksChanged: () => void;
+  onProjectUpdated: (project: ProjectDetail) => void;
 }
 
 export function CalendarTasksTab({
-  projectId,
-  members,
+  project,
   onlineMembers,
   tasks,
   currentUserId,
@@ -32,15 +59,44 @@ export function CalendarTasksTab({
   initialMemberFilter,
   onConsumeInitialMemberFilter,
   onTasksChanged,
+  onProjectUpdated,
 }: CalendarTasksTabProps) {
-  const [viewMode, setViewMode] = useState<'days' | 'members'>('days');
+  const projectId = project.id;
+  const members = project.members;
+
+  // Vue initiale pilotée par la configuration du projet ('week' -> Semaine, 'month' -> Mois)
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(project.calendarHorizon);
+  const [workWeekOnly, setWorkWeekOnly] = useState(
+    project.templateType === 'esiea_sprint'
+  );
+  const [anchorDate, setAnchorDate] = useState<string>(() => {
+    const today = todayIsoDate();
+    if (tasks.some((t) => t.taskDate === today)) return today;
+    return project.calendarStartDate;
+  });
+
   const [memberFilter, setMemberFilter] = useState<string>('all'); // 'all' | 'me' | 'unassigned' | userId
   const [statusFilter, setStatusFilter] = useState<TaskStatus | 'all'>('all');
   const [dayFilter, setDayFilter] = useState<number | 'all'>('all');
 
+  // Popover de configuration calendrier (1 semaine / 1 mois + date de début)
+  const [configOpen, setConfigOpen] = useState(false);
+  const [draftStartDate, setDraftStartDate] = useState(project.calendarStartDate);
+  const [shiftTaskDates, setShiftTaskDates] = useState(true);
+  const [savingConfig, setSavingConfig] = useState(false);
+
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
-  const [defaultDay, setDefaultDay] = useState<{ dayIndex: number; dayLabel: string } | null>(null);
+  const [defaultDay, setDefaultDay] = useState<{
+    dayIndex: number;
+    dayLabel: string;
+    taskDate?: string;
+  } | null>(null);
+  const [defaultDate, setDefaultDate] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftStartDate(project.calendarStartDate);
+  }, [project.calendarStartDate]);
 
   useEffect(() => {
     if (initialMemberFilter) {
@@ -52,22 +108,24 @@ export function CalendarTasksTab({
 
   // Liste dynamique des journées existantes
   const existingDays = useMemo(() => {
-    const map = new Map<number, string>();
+    const map = new Map<number, { dayIndex: number; dayLabel: string; taskDate?: string }>();
     for (const t of tasks) {
       if (!map.has(t.dayIndex)) {
-        map.set(t.dayIndex, t.dayLabel);
+        map.set(t.dayIndex, {
+          dayIndex: t.dayIndex,
+          dayLabel: t.dayLabel,
+          taskDate: t.taskDate,
+        });
       }
     }
-    return Array.from(map.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([dayIndex, dayLabel]) => ({ dayIndex, dayLabel }));
+    return Array.from(map.values()).sort((a, b) => a.dayIndex - b.dayIndex);
   }, [tasks]);
 
   // Application des filtres
   const filteredTasks = useMemo(() => {
     return tasks.filter((task) => {
       if (statusFilter !== 'all' && task.status !== statusFilter) return false;
-      if (dayFilter !== 'all' && task.dayIndex !== dayFilter) return false;
+      if (viewMode === 'list' && dayFilter !== 'all' && task.dayIndex !== dayFilter) return false;
       if (memberFilter === 'me') {
         if (!currentUserId || !task.assigneeIds.includes(currentUserId)) return false;
       } else if (memberFilter === 'unassigned') {
@@ -77,11 +135,14 @@ export function CalendarTasksTab({
       }
       return true;
     });
-  }, [tasks, statusFilter, dayFilter, memberFilter, currentUserId]);
+  }, [tasks, statusFilter, dayFilter, memberFilter, currentUserId, viewMode]);
 
-  // Groupement par journée
+  // Groupement par journée (pour la vue Liste)
   const tasksByDay = useMemo(() => {
-    const groups = new Map<number, { dayIndex: number; dayLabel: string; tasks: Task[] }>();
+    const groups = new Map<
+      number,
+      { dayIndex: number; dayLabel: string; taskDate?: string; tasks: Task[] }
+    >();
     for (const task of filteredTasks) {
       const existing = groups.get(task.dayIndex);
       if (existing) {
@@ -90,6 +151,7 @@ export function CalendarTasksTab({
         groups.set(task.dayIndex, {
           dayIndex: task.dayIndex,
           dayLabel: task.dayLabel,
+          taskDate: task.taskDate,
           tasks: [task],
         });
       }
@@ -106,6 +168,48 @@ export function CalendarTasksTab({
   const activeTimersCount = tasks.reduce((acc, t) => acc + (t.activeTimers?.length ?? 0), 0);
   const progressPct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
 
+  // Synthèse de la période affichée (vues Jour / Semaine / Mois)
+  const periodInfo = useMemo(() => {
+    if (viewMode === 'day') {
+      const list = filteredTasks.filter((t) => t.taskDate === anchorDate);
+      return {
+        label: formatFrenchFullDate(anchorDate),
+        tasksCount: list.length,
+        doneCount: list.filter((t) => t.status === 'done').length,
+        plannedMinutes: list.reduce((acc, t) => acc + t.plannedMinutes, 0),
+      };
+    }
+    if (viewMode === 'week') {
+      const weekDates = getWeekDatesIso(anchorDate);
+      const visibleDates = workWeekOnly ? weekDates.slice(0, 5) : weekDates;
+      const dateSet = new Set(visibleDates);
+      const list = filteredTasks.filter((t) => dateSet.has(t.taskDate));
+      return {
+        label: formatFrenchWeekRange(anchorDate, workWeekOnly),
+        tasksCount: list.length,
+        doneCount: list.filter((t) => t.status === 'done').length,
+        plannedMinutes: list.reduce((acc, t) => acc + t.plannedMinutes, 0),
+      };
+    }
+    if (viewMode === 'month') {
+      const y = Number(anchorDate.slice(0, 4));
+      const m0 = Number(anchorDate.slice(5, 7)) - 1;
+      const monthPrefix = `${y}-${String(m0 + 1).padStart(2, '0')}-`;
+      const cells = getMonthGridDatesIso(y, m0);
+      const gridSet = new Set(cells.map((c) => c.date));
+      const list = filteredTasks.filter((t) => t.taskDate.startsWith(monthPrefix));
+      const gridCount = filteredTasks.filter((t) => gridSet.has(t.taskDate)).length;
+      return {
+        label: formatFrenchMonthTitle(anchorDate),
+        tasksCount: list.length,
+        gridCount,
+        doneCount: list.filter((t) => t.status === 'done').length,
+        plannedMinutes: list.reduce((acc, t) => acc + t.plannedMinutes, 0),
+      };
+    }
+    return null;
+  }, [viewMode, anchorDate, workWeekOnly, filteredTasks]);
+
   const hasActiveFilters =
     memberFilter !== 'all' || statusFilter !== 'all' || dayFilter !== 'all';
 
@@ -115,15 +219,73 @@ export function CalendarTasksTab({
     setDayFilter('all');
   };
 
-  const openCreateTask = (day?: { dayIndex: number; dayLabel: string }) => {
+  const handleNavigatePeriod = (direction: -1 | 1) => {
+    if (viewMode === 'day') {
+      setAnchorDate((prev) => addDaysIso(prev, direction));
+    } else if (viewMode === 'week') {
+      setAnchorDate((prev) => addDaysIso(prev, direction * 7));
+    } else if (viewMode === 'month') {
+      setAnchorDate((prev) => addMonthsIso(prev, direction));
+    }
+  };
+
+  const handleSaveHorizon = async (horizon: CalendarHorizon) => {
+    setSavingConfig(true);
+    try {
+      const res = await apiRequest<{ project: ProjectDetail }>(`/api/projects/${projectId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ calendarHorizon: horizon }),
+      });
+      onProjectUpdated(res.project);
+      setViewMode(horizon);
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleSaveStartDate = async () => {
+    if (!draftStartDate || draftStartDate === project.calendarStartDate) {
+      setConfigOpen(false);
+      return;
+    }
+    setSavingConfig(true);
+    try {
+      const res = await apiRequest<{ project: ProjectDetail }>(`/api/projects/${projectId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          calendarStartDate: draftStartDate,
+          shiftTaskDates,
+        }),
+      });
+      onProjectUpdated(res.project);
+      setAnchorDate(draftStartDate);
+      if (shiftTaskDates) {
+        onTasksChanged();
+      }
+      setConfigOpen(false);
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const openCreateTask = (day?: { dayIndex: number; dayLabel: string; taskDate?: string }) => {
     setEditingTask(null);
     setDefaultDay(day ?? null);
+    setDefaultDate(null);
+    setDialogOpen(true);
+  };
+
+  const openCreateOnDate = (dateIso: string) => {
+    setEditingTask(null);
+    setDefaultDay(null);
+    setDefaultDate(dateIso);
     setDialogOpen(true);
   };
 
   const openEditTask = (task: Task) => {
     setEditingTask(task);
     setDefaultDay(null);
+    setDefaultDate(null);
     setDialogOpen(true);
   };
 
@@ -175,6 +337,13 @@ export function CalendarTasksTab({
     onTasksChanged();
   };
 
+  const handleSelectDay = (dateIso: string) => {
+    setAnchorDate(dateIso);
+    setViewMode('day');
+  };
+
+  const isCalendarGridMode = viewMode === 'day' || viewMode === 'week' || viewMode === 'month';
+
   return (
     <div className="space-y-5">
       {/* Bandeau de synthèse */}
@@ -222,39 +391,145 @@ export function CalendarTasksTab({
         </Card>
       </div>
 
-      {/* Barre de mode, filtres et action */}
-      <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Sélecteur de vue */}
-          <div className="inline-flex rounded-md border border-line bg-canvas p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode('days')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors',
-                viewMode === 'days'
-                  ? 'bg-surface text-ink shadow-xs'
-                  : 'text-ink-secondary hover:text-ink'
-              )}
-            >
-              <CalendarDays className="h-3.5 w-3.5" />
-              Planning
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('members')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors',
-                viewMode === 'members'
-                  ? 'bg-surface text-ink shadow-xs'
-                  : 'text-ink-secondary hover:text-ink'
-              )}
-            >
-              <Users className="h-3.5 w-3.5" />
-              Par membre
-            </button>
+      {/* Barre de mode, filtres, configuration et création */}
+      <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Sélecteur de vue : Jour / Semaine / Mois / Liste / Par membre */}
+          <div className="inline-flex flex-wrap rounded-md border border-line bg-canvas p-0.5">
+            {(
+              [
+                { id: 'day', label: 'Jour', icon: CalendarDays },
+                { id: 'week', label: 'Semaine', icon: CalendarRange },
+                { id: 'month', label: 'Mois', icon: CalendarDays },
+                { id: 'list', label: 'Liste', icon: List },
+                { id: 'members', label: 'Par membre', icon: Users },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setViewMode(opt.id)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors',
+                    viewMode === opt.id
+                      ? 'bg-surface text-ink shadow-xs'
+                      : 'text-ink-secondary hover:text-ink'
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
+          {/* Actions droite : Configurer calendrier + Nouvelle tâche */}
+          <div className="flex items-center gap-2">
+            <Popover open={configOpen} onOpenChange={setConfigOpen}>
+              <PopoverTrigger asChild>
+                <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>
+                    Configurer ({project.calendarHorizon === 'month' ? '1 mois' : '1 semaine'})
+                  </span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-80 space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-ink">Configuration du calendrier</h3>
+                  <p className="mt-0.5 text-xs text-ink-secondary">
+                    Partagée en temps réel avec toute l’équipe.
+                  </p>
+                </div>
+
+                {/* Horizon par défaut : 1 semaine / 1 mois */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+                    Affichage par défaut
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-md border border-line bg-canvas p-1">
+                    <button
+                      type="button"
+                      disabled={savingConfig}
+                      onClick={() => void handleSaveHorizon('week')}
+                      className={cn(
+                        'rounded py-1.5 text-xs font-medium transition-colors',
+                        project.calendarHorizon === 'week'
+                          ? 'bg-surface text-ink shadow-xs'
+                          : 'text-ink-secondary hover:text-ink'
+                      )}
+                    >
+                      1 semaine
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingConfig}
+                      onClick={() => void handleSaveHorizon('month')}
+                      className={cn(
+                        'rounded py-1.5 text-xs font-medium transition-colors',
+                        project.calendarHorizon === 'month'
+                          ? 'bg-surface text-ink shadow-xs'
+                          : 'text-ink-secondary hover:text-ink'
+                      )}
+                    >
+                      1 mois
+                    </button>
+                  </div>
+                </div>
+
+                {/* Date de début du projet */}
+                <div className="space-y-2 border-t border-line pt-3">
+                  <label
+                    htmlFor="cal-start-date"
+                    className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted"
+                  >
+                    Date de début du projet
+                  </label>
+                  <Input
+                    id="cal-start-date"
+                    type="date"
+                    value={draftStartDate}
+                    onChange={(e) => setDraftStartDate(e.target.value)}
+                    className="h-8 text-xs"
+                  />
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
+                    <input
+                      type="checkbox"
+                      checked={shiftTaskDates}
+                      onChange={(e) => setShiftTaskDates(e.target.checked)}
+                      className="rounded border-line accent-stone-900"
+                    />
+                    Décaler les dates des tâches existantes
+                  </label>
+                  <Button
+                    size="sm"
+                    className="h-8 w-full text-xs"
+                    disabled={savingConfig || !draftStartDate}
+                    onClick={() => void handleSaveStartDate()}
+                  >
+                    {savingConfig ? 'Enregistrement…' : 'Appliquer la date de début'}
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            <Button
+              size="sm"
+              className="h-8"
+              onClick={() =>
+                isCalendarGridMode ? openCreateOnDate(anchorDate) : openCreateTask()
+              }
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Nouvelle tâche
+            </Button>
+          </div>
+        </div>
+
+        {/* Ligne de filtres */}
+        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
           {/* Raccourci Tous / Mes tâches */}
           <div className="inline-flex rounded-md border border-line bg-canvas p-0.5">
             <button
@@ -313,8 +588,8 @@ export function CalendarTasksTab({
             <option value="done">Terminé</option>
           </select>
 
-          {/* Filtre par journée */}
-          {existingDays.length > 0 && (
+          {/* Filtre par journée (pertinent en vue Liste) */}
+          {viewMode === 'list' && existingDays.length > 0 && (
             <select
               aria-label="Filtrer par journée"
               value={dayFilter === 'all' ? 'all' : String(dayFilter)}
@@ -332,6 +607,32 @@ export function CalendarTasksTab({
             </select>
           )}
 
+          {/* Toggle 5j / 7j en vue Semaine */}
+          {viewMode === 'week' && (
+            <div className="ml-auto inline-flex rounded-md border border-line bg-canvas p-0.5">
+              <button
+                type="button"
+                onClick={() => setWorkWeekOnly(true)}
+                className={cn(
+                  'rounded px-2 py-1 text-[11px] font-medium transition-colors',
+                  workWeekOnly ? 'bg-surface text-ink shadow-xs' : 'text-ink-secondary hover:text-ink'
+                )}
+              >
+                Lun–Ven (5j)
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkWeekOnly(false)}
+                className={cn(
+                  'rounded px-2 py-1 text-[11px] font-medium transition-colors',
+                  !workWeekOnly ? 'bg-surface text-ink shadow-xs' : 'text-ink-secondary hover:text-ink'
+                )}
+              >
+                Lun–Dim (7j)
+              </button>
+            </div>
+          )}
+
           {hasActiveFilters && (
             <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={resetFilters}>
               <RotateCcw className="h-3 w-3" />
@@ -339,15 +640,112 @@ export function CalendarTasksTab({
             </Button>
           )}
         </div>
-
-        <Button size="sm" onClick={() => openCreateTask()}>
-          <Plus className="h-3.5 w-3.5" />
-          Nouvelle tâche
-        </Button>
       </div>
 
-      {/* Contenu principal : Planning par journées OU Vue par membre */}
-      {viewMode === 'members' ? (
+      {/* Barre de navigation temporelle pour Jour / Semaine / Mois */}
+      {isCalendarGridMode && periodInfo && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-md border border-line bg-surface">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-8 w-8 rounded-r-none"
+                onClick={() => handleNavigatePeriod(-1)}
+                aria-label="Période précédente"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 rounded-none border-x border-line px-2.5 text-xs"
+                onClick={() => setAnchorDate(todayIsoDate())}
+              >
+                Aujourd’hui
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-8 w-8 rounded-l-none"
+                onClick={() => handleNavigatePeriod(1)}
+                aria-label="Période suivante"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs text-ink-secondary"
+              onClick={() => setAnchorDate(project.calendarStartDate)}
+            >
+              Début projet
+            </Button>
+
+            <h2 className="text-sm font-semibold capitalize text-ink sm:text-base">
+              {periodInfo.label}
+            </h2>
+          </div>
+
+          <Badge variant="outline" className="text-xs font-normal text-ink-secondary">
+            {periodInfo.tasksCount} tâche(s) · {periodInfo.doneCount} terminée(s) ·{' '}
+            {formatDuration(periodInfo.plannedMinutes)} prévu
+          </Badge>
+        </div>
+      )}
+
+      {/* Contenu principal selon la vue */}
+      {viewMode === 'day' && (
+        <CalendarDayView
+          dateIso={anchorDate}
+          tasks={filteredTasks}
+          members={members}
+          currentUserId={currentUserId}
+          nowMs={nowMs}
+          onStatusChange={(t, s) => void handleStatusChange(t, s)}
+          onToggleAssignee={(t, uid) => void handleToggleAssignee(t, uid)}
+          onStartTimer={(t) => void handleStartTimer(t)}
+          onStopTimer={(t, id) => void handleStopTimer(t, id)}
+          onAddManualTime={(t, mins) => void handleAddManualTime(t, mins)}
+          onCreateOnDate={openCreateOnDate}
+          onEdit={openEditTask}
+          onDelete={(t) => void handleDeleteTask(t)}
+        />
+      )}
+
+      {viewMode === 'week' && (
+        <CalendarWeekView
+          anchorDate={anchorDate}
+          workWeekOnly={workWeekOnly}
+          tasks={filteredTasks}
+          members={members}
+          currentUserId={currentUserId}
+          nowMs={nowMs}
+          onStatusChange={(t, s) => void handleStatusChange(t, s)}
+          onStartTimer={(t) => void handleStartTimer(t)}
+          onStopTimer={(t, id) => void handleStopTimer(t, id)}
+          onSelectDay={handleSelectDay}
+          onCreateOnDate={openCreateOnDate}
+          onEdit={openEditTask}
+        />
+      )}
+
+      {viewMode === 'month' && (
+        <CalendarMonthView
+          anchorDate={anchorDate}
+          tasks={filteredTasks}
+          members={members}
+          nowMs={nowMs}
+          onStatusChange={(t, s) => void handleStatusChange(t, s)}
+          onSelectDay={handleSelectDay}
+          onCreateOnDate={openCreateOnDate}
+          onEdit={openEditTask}
+        />
+      )}
+
+      {viewMode === 'members' && (
         <MemberOverviewView
           members={members}
           onlineMembers={onlineMembers}
@@ -359,100 +757,114 @@ export function CalendarTasksTab({
           onStopTimer={(t, id) => void handleStopTimer(t, id)}
           onEdit={openEditTask}
         />
-      ) : tasksByDay.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12 text-center">
-            <CalendarDays className="h-7 w-7 text-ink-muted" />
-            <p className="mt-2 text-sm font-medium text-ink">
-              {tasks.length === 0
-                ? 'Aucune tâche pour ce projet'
-                : 'Aucune tâche ne correspond aux filtres sélectionnés'}
-            </p>
-            <p className="mt-1 text-xs text-ink-secondary">
-              {tasks.length === 0
-                ? 'Ajoutez un premier créneau ou une tâche libre pour démarrer le suivi.'
-                : 'Modifiez ou réinitialisez les filtres pour afficher les créneaux.'}
-            </p>
-            <div className="mt-4 flex gap-2">
-              {hasActiveFilters && (
-                <Button variant="outline" size="sm" onClick={resetFilters}>
-                  Réinitialiser les filtres
-                </Button>
-              )}
-              <Button size="sm" onClick={() => openCreateTask()}>
-                <Plus className="h-3.5 w-3.5" />
-                Créer une tâche
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-4">
-          {tasksByDay.map((group) => {
-            const dayDone = group.tasks.filter((t) => t.status === 'done').length;
-            const dayPlanned = group.tasks.reduce((acc, t) => acc + t.plannedMinutes, 0);
-            const dayLogged = group.tasks.reduce(
-              (acc, t) => acc + getTaskLiveLoggedMinutes(t, nowMs),
-              0
-            );
-            return (
-              <Card key={group.dayIndex} className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-canvas px-4 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      Jour {group.dayIndex}
-                    </Badge>
-                    <h2 className="text-sm font-semibold text-ink">{group.dayLabel}</h2>
-                    <span className="text-xs text-ink-muted">
-                      {dayDone}/{group.tasks.length} terminée(s) · {formatDuration(dayLogged)} /{' '}
-                      {formatDuration(dayPlanned)}
-                    </span>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-xs text-ink-secondary"
-                    onClick={() =>
-                      openCreateTask({ dayIndex: group.dayIndex, dayLabel: group.dayLabel })
-                    }
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Ajouter
-                  </Button>
-                </div>
-
-                <div className="divide-y divide-line">
-                  {group.tasks.map((task) => (
-                    <TaskRow
-                      key={task.id}
-                      task={task}
-                      members={members}
-                      currentUserId={currentUserId}
-                      nowMs={nowMs}
-                      onStatusChange={(t, s) => void handleStatusChange(t, s)}
-                      onToggleAssignee={(t, uid) => void handleToggleAssignee(t, uid)}
-                      onStartTimer={(t) => void handleStartTimer(t)}
-                      onStopTimer={(t, id) => void handleStopTimer(t, id)}
-                      onAddManualTime={(t, mins) => void handleAddManualTime(t, mins)}
-                      onEdit={openEditTask}
-                      onDelete={(t) => void handleDeleteTask(t)}
-                    />
-                  ))}
-                </div>
-              </Card>
-            );
-          })}
-        </div>
       )}
+
+      {viewMode === 'list' &&
+        (tasksByDay.length === 0 ? (
+          <Card>
+            <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+              <CalendarDays className="h-7 w-7 text-ink-muted" />
+              <p className="mt-2 text-sm font-medium text-ink">
+                {tasks.length === 0
+                  ? 'Aucune tâche pour ce projet'
+                  : 'Aucune tâche ne correspond aux filtres sélectionnés'}
+              </p>
+              <p className="mt-1 text-xs text-ink-secondary">
+                {tasks.length === 0
+                  ? 'Ajoutez un premier créneau ou une tâche libre pour démarrer le suivi.'
+                  : 'Modifiez ou réinitialisez les filtres pour afficher les créneaux.'}
+              </p>
+              <div className="mt-4 flex gap-2">
+                {hasActiveFilters && (
+                  <Button variant="outline" size="sm" onClick={resetFilters}>
+                    Réinitialiser les filtres
+                  </Button>
+                )}
+                <Button size="sm" onClick={() => openCreateTask()}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Créer une tâche
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-4">
+            {tasksByDay.map((group) => {
+              const dayDone = group.tasks.filter((t) => t.status === 'done').length;
+              const dayPlanned = group.tasks.reduce((acc, t) => acc + t.plannedMinutes, 0);
+              const dayLogged = group.tasks.reduce(
+                (acc, t) => acc + getTaskLiveLoggedMinutes(t, nowMs),
+                0
+              );
+              return (
+                <Card key={group.dayIndex} className="overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-canvas px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        Jour {group.dayIndex}
+                      </Badge>
+                      <h2 className="text-sm font-semibold text-ink">{group.dayLabel}</h2>
+                      {group.taskDate && (
+                        <span className="font-mono text-[11px] text-ink-muted">
+                          {group.taskDate}
+                        </span>
+                      )}
+                      <span className="text-xs text-ink-muted">
+                        {dayDone}/{group.tasks.length} terminée(s) · {formatDuration(dayLogged)} /{' '}
+                        {formatDuration(dayPlanned)}
+                      </span>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs text-ink-secondary"
+                      onClick={() =>
+                        openCreateTask({
+                          dayIndex: group.dayIndex,
+                          dayLabel: group.dayLabel,
+                          taskDate: group.taskDate,
+                        })
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Ajouter
+                    </Button>
+                  </div>
+
+                  <div className="divide-y divide-line">
+                    {group.tasks.map((task) => (
+                      <TaskRow
+                        key={task.id}
+                        task={task}
+                        members={members}
+                        currentUserId={currentUserId}
+                        nowMs={nowMs}
+                        onStatusChange={(t, s) => void handleStatusChange(t, s)}
+                        onToggleAssignee={(t, uid) => void handleToggleAssignee(t, uid)}
+                        onStartTimer={(t) => void handleStartTimer(t)}
+                        onStopTimer={(t, id) => void handleStopTimer(t, id)}
+                        onAddManualTime={(t, mins) => void handleAddManualTime(t, mins)}
+                        onEdit={openEditTask}
+                        onDelete={(t) => void handleDeleteTask(t)}
+                      />
+                    ))}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        ))}
 
       <TaskFormDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         projectId={projectId}
+        projectStartDate={project.calendarStartDate}
         members={members}
         existingDays={existingDays}
         task={editingTask}
         defaultDay={defaultDay}
+        defaultDate={defaultDate}
         onSaved={() => onTasksChanged()}
       />
     </div>

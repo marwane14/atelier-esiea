@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
-import type { ProjectMember, Task, TaskStatus } from '@atelier/shared';
+import {
+  addDaysIso,
+  diffDaysIso,
+  formatFrenchDayLabel,
+  isValidIsoDate,
+  type ProjectMember,
+  type Task,
+  type TaskStatus,
+} from '@atelier/shared';
 import { apiRequest } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import {
@@ -19,16 +27,19 @@ import { MemberAvatar } from '@/components/ui/avatar';
 interface DayOption {
   dayIndex: number;
   dayLabel: string;
+  taskDate?: string;
 }
 
 interface TaskFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
+  projectStartDate: string;
   members: ProjectMember[];
   existingDays: DayOption[];
   task?: Task | null;
   defaultDay?: DayOption | null;
+  defaultDate?: string | null;
   onSaved: (task: Task, isEdit: boolean) => void;
 }
 
@@ -44,15 +55,18 @@ export function TaskFormDialog({
   open,
   onOpenChange,
   projectId,
+  projectStartDate,
   members,
   existingDays,
   task,
   defaultDay,
+  defaultDate,
   onSaved,
 }: TaskFormDialogProps) {
   const isEdit = Boolean(task);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [taskDate, setTaskDate] = useState(projectStartDate);
   const [dayIndex, setDayIndex] = useState(1);
   const [dayLabel, setDayLabel] = useState('Jour 1');
   const [startTime, setStartTime] = useState('09:00');
@@ -69,6 +83,7 @@ export function TaskFormDialog({
     if (task) {
       setTitle(task.title);
       setDescription(task.description);
+      setTaskDate(task.taskDate);
       setDayIndex(task.dayIndex);
       setDayLabel(task.dayLabel);
       setStartTime(task.startTime);
@@ -76,15 +91,32 @@ export function TaskFormDialog({
       setPlannedMinutes(task.plannedMinutes);
       setStatus(task.status);
       setAssigneeIds(task.assigneeIds);
+    } else if (defaultDate && isValidIsoDate(defaultDate)) {
+      const computedDayIndex = Math.max(1, diffDaysIso(defaultDate, projectStartDate) + 1);
+      const match = existingDays.find((d) => d.taskDate === defaultDate);
+      setTitle('');
+      setDescription('');
+      setTaskDate(defaultDate);
+      setDayIndex(match?.dayIndex ?? computedDayIndex);
+      setDayLabel(match?.dayLabel ?? formatFrenchDayLabel(defaultDate));
+      setStartTime('09:00');
+      setEndTime('10:00');
+      setPlannedMinutes(60);
+      setStatus('todo');
+      setAssigneeIds([]);
     } else {
       const nextDayIndex =
         defaultDay?.dayIndex ?? existingDays[0]?.dayIndex ?? 1;
+      const matchedDay = existingDays.find((d) => d.dayIndex === nextDayIndex);
+      const nextDate =
+        defaultDay?.taskDate ??
+        matchedDay?.taskDate ??
+        addDaysIso(projectStartDate, Math.max(0, nextDayIndex - 1));
       const nextDayLabel =
-        defaultDay?.dayLabel ??
-        existingDays.find((d) => d.dayIndex === nextDayIndex)?.dayLabel ??
-        `Jour ${nextDayIndex}`;
+        defaultDay?.dayLabel ?? matchedDay?.dayLabel ?? `Jour ${nextDayIndex}`;
       setTitle('');
       setDescription('');
+      setTaskDate(nextDate);
       setDayIndex(nextDayIndex);
       setDayLabel(nextDayLabel);
       setStartTime('09:00');
@@ -93,7 +125,7 @@ export function TaskFormDialog({
       setStatus('todo');
       setAssigneeIds([]);
     }
-  }, [open, task, defaultDay, existingDays]);
+  }, [open, task, defaultDay, defaultDate, existingDays, projectStartDate]);
 
   const handleTimeChange = (kind: 'start' | 'end', value: string) => {
     const nextStart = kind === 'start' ? value : startTime;
@@ -104,14 +136,31 @@ export function TaskFormDialog({
     setPlannedMinutes(diff);
   };
 
+  const handleDateChange = (nextDate: string) => {
+    setTaskDate(nextDate);
+    if (!isValidIsoDate(nextDate)) return;
+    const match = existingDays.find((d) => d.taskDate === nextDate);
+    if (match) {
+      setDayIndex(match.dayIndex);
+      setDayLabel(match.dayLabel);
+    } else {
+      setDayIndex(Math.max(1, diffDaysIso(nextDate, projectStartDate) + 1));
+      setDayLabel(formatFrenchDayLabel(nextDate));
+    }
+  };
+
   const handleDayIndexChange = (raw: string) => {
     const parsed = Math.max(1, Number.parseInt(raw, 10) || 1);
     setDayIndex(parsed);
     const match = existingDays.find((d) => d.dayIndex === parsed);
     if (match) {
       setDayLabel(match.dayLabel);
-    } else if (/^Jour \d+$/.test(dayLabel.trim())) {
-      setDayLabel(`Jour ${parsed}`);
+      if (match.taskDate) setTaskDate(match.taskDate);
+    } else {
+      setTaskDate(addDaysIso(projectStartDate, Math.max(0, parsed - 1)));
+      if (/^Jour \d+$/.test(dayLabel.trim())) {
+        setDayLabel(`Jour ${parsed}`);
+      }
     }
   };
 
@@ -131,6 +180,7 @@ export function TaskFormDialog({
         description: description.trim(),
         dayIndex,
         dayLabel: dayLabel.trim() || `Jour ${dayIndex}`,
+        taskDate: isValidIsoDate(taskDate) ? taskDate : undefined,
         startTime,
         endTime,
         plannedMinutes: Math.max(0, Number(plannedMinutes) || 0),
@@ -199,8 +249,20 @@ export function TaskFormDialog({
             />
           </div>
 
-          {/* Journée */}
-          <div className="grid grid-cols-3 gap-3">
+          {/* Date & Journée */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <div className="space-y-1.5 sm:col-span-2">
+              <label htmlFor="task-date" className="text-xs font-medium text-ink">
+                Date
+              </label>
+              <Input
+                id="task-date"
+                type="date"
+                value={taskDate}
+                onChange={(e) => handleDateChange(e.target.value)}
+                required
+              />
+            </div>
             <div className="space-y-1.5">
               <label htmlFor="task-day-index" className="text-xs font-medium text-ink">
                 N° jour
@@ -215,7 +277,7 @@ export function TaskFormDialog({
                 required
               />
             </div>
-            <div className="col-span-2 space-y-1.5">
+            <div className="space-y-1.5 sm:col-span-4">
               <label htmlFor="task-day-label" className="text-xs font-medium text-ink">
                 Libellé de la journée
               </label>
@@ -238,6 +300,9 @@ export function TaskFormDialog({
                   onClick={() => {
                     setDayIndex(day.dayIndex);
                     setDayLabel(day.dayLabel);
+                    setTaskDate(
+                      day.taskDate ?? addDaysIso(projectStartDate, Math.max(0, day.dayIndex - 1))
+                    );
                   }}
                   className={cn(
                     'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',

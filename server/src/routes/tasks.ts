@@ -1,7 +1,16 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import type { Task, TaskStatus, TimeEntry } from '@atelier/shared';
+import {
+  DEFAULT_ESIEA_SPRINT_START_DATE,
+  addDaysIso,
+  diffDaysIso,
+  formatFrenchDayLabel,
+  isValidIsoDate,
+  type Task,
+  type TaskStatus,
+  type TimeEntry,
+} from '@atelier/shared';
 import { db, runInTransaction } from '../db';
 import { requireProjectMember } from '../auth/middleware';
 import { emitProjectEvent } from '../realtime';
@@ -13,12 +22,17 @@ const router = Router({ mergeParams: true });
 router.use(requireProjectMember);
 
 const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const isoDateSchema = z
+  .string()
+  .trim()
+  .refine(isValidIsoDate, 'Date invalide (format attendu : AAAA-MM-JJ).');
 
 const createTaskSchema = z.object({
   title: z.string().trim().min(1, 'Le titre est requis.').max(160),
   description: z.string().trim().max(2000).optional().default(''),
-  dayIndex: z.number().int().min(1).max(365).optional().default(1),
+  dayIndex: z.number().int().min(1).max(365).optional(),
   dayLabel: z.string().trim().min(1).max(80).optional(),
+  taskDate: isoDateSchema.optional(),
   startTime: z.string().regex(timeRegex, 'Heure de début invalide (HH:MM).').optional().default('09:00'),
   endTime: z.string().regex(timeRegex, 'Heure de fin invalide (HH:MM).').optional().default('10:00'),
   status: z.enum(['todo', 'in_progress', 'done']).optional().default('todo'),
@@ -31,6 +45,7 @@ const updateTaskSchema = z.object({
   description: z.string().trim().max(2000).optional(),
   dayIndex: z.number().int().min(1).max(365).optional(),
   dayLabel: z.string().trim().min(1).max(80).optional(),
+  taskDate: isoDateSchema.optional(),
   startTime: z.string().regex(timeRegex, 'Heure de début invalide (HH:MM).').optional(),
   endTime: z.string().regex(timeRegex, 'Heure de fin invalide (HH:MM).').optional(),
   status: z.enum(['todo', 'in_progress', 'done']).optional(),
@@ -56,6 +71,7 @@ interface TaskRow {
   project_id: string;
   day_index: number;
   day_label: string;
+  task_date: string | null;
   start_time: string;
   end_time: string;
   title: string;
@@ -65,6 +81,15 @@ interface TaskRow {
   logged_minutes: number;
   position: number;
   updated_at: string;
+}
+
+function getProjectCalendarStartDate(projectId: string): string {
+  const row = db
+    .prepare('SELECT calendar_start_date FROM projects WHERE id = ?')
+    .get(projectId) as { calendar_start_date: string | null } | undefined;
+  return row?.calendar_start_date && isValidIsoDate(row.calendar_start_date)
+    ? row.calendar_start_date
+    : DEFAULT_ESIEA_SPRINT_START_DATE;
 }
 
 interface TimeEntryRow {
@@ -112,10 +137,11 @@ function validateAndDedupeAssignees(projectId: string, assigneeIds: string[]): s
 }
 
 function hydrateTasks(projectId: string, taskIdFilter?: string): Task[] {
+  const projectStartDate = getProjectCalendarStartDate(projectId);
   const taskRows = taskIdFilter
     ? (db
         .prepare(
-          `SELECT id, project_id, day_index, day_label, start_time, end_time,
+          `SELECT id, project_id, day_index, day_label, task_date, start_time, end_time,
                   title, description, status, planned_minutes, logged_minutes,
                   position, updated_at
            FROM tasks
@@ -124,12 +150,12 @@ function hydrateTasks(projectId: string, taskIdFilter?: string): Task[] {
         .all(projectId, taskIdFilter) as unknown as TaskRow[])
     : (db
         .prepare(
-          `SELECT id, project_id, day_index, day_label, start_time, end_time,
+          `SELECT id, project_id, day_index, day_label, task_date, start_time, end_time,
                   title, description, status, planned_minutes, logged_minutes,
                   position, updated_at
            FROM tasks
            WHERE project_id = ?
-           ORDER BY day_index ASC, start_time ASC, position ASC`
+           ORDER BY COALESCE(task_date, ''), day_index ASC, start_time ASC, position ASC`
         )
         .all(projectId) as unknown as TaskRow[]);
 
@@ -192,6 +218,10 @@ function hydrateTasks(projectId: string, taskIdFilter?: string): Task[] {
     projectId: row.project_id,
     dayIndex: Number(row.day_index),
     dayLabel: row.day_label,
+    taskDate:
+      row.task_date && isValidIsoDate(row.task_date)
+        ? row.task_date
+        : addDaysIso(projectStartDate, Math.max(0, Number(row.day_index) - 1)),
     startTime: row.start_time,
     endTime: row.end_time,
     title: row.title,
@@ -285,6 +315,16 @@ router.get<ProjectParams>('/', (req, res) => {
     filtered = filtered.filter((t) => t.assigneeIds.includes(assigneeParam));
   }
 
+  const fromParam = typeof req.query.from === 'string' ? req.query.from : '';
+  if (fromParam && isValidIsoDate(fromParam)) {
+    filtered = filtered.filter((t) => t.taskDate >= fromParam);
+  }
+
+  const toParam = typeof req.query.to === 'string' ? req.query.to : '';
+  if (toParam && isValidIsoDate(toParam)) {
+    filtered = filtered.filter((t) => t.taskDate <= toParam);
+  }
+
   res.json({
     tasks: filtered,
     summary: computeTasksSummary(allTasks),
@@ -307,7 +347,24 @@ router.post<ProjectParams>('/', (req, res) => {
     return;
   }
 
-  const dayLabel = parsed.data.dayLabel ?? `Jour ${parsed.data.dayIndex}`;
+  const projectStartDate = getProjectCalendarStartDate(req.params.projectId);
+  let dayIndex: number;
+  let taskDate: string;
+  let dayLabel: string;
+
+  if (parsed.data.taskDate) {
+    taskDate = parsed.data.taskDate;
+    dayIndex =
+      parsed.data.dayIndex !== undefined
+        ? parsed.data.dayIndex
+        : Math.max(1, diffDaysIso(taskDate, projectStartDate) + 1);
+    dayLabel = parsed.data.dayLabel ?? formatFrenchDayLabel(taskDate);
+  } else {
+    dayIndex = parsed.data.dayIndex ?? 1;
+    taskDate = addDaysIso(projectStartDate, Math.max(0, dayIndex - 1));
+    dayLabel = parsed.data.dayLabel ?? `Jour ${dayIndex}`;
+  }
+
   const diffMinutes =
     parseTimeToMinutes(parsed.data.endTime) - parseTimeToMinutes(parsed.data.startTime);
   const plannedMinutes =
@@ -327,19 +384,20 @@ router.post<ProjectParams>('/', (req, res) => {
          FROM tasks
          WHERE project_id = ? AND day_index = ?`
       )
-      .get(req.params.projectId, parsed.data.dayIndex) as { max_pos: number };
+      .get(req.params.projectId, dayIndex) as { max_pos: number };
     const nextPosition = Number(maxRow.max_pos) + 1;
 
     db.prepare(
       `INSERT INTO tasks (
-        id, project_id, day_index, day_label, start_time, end_time,
+        id, project_id, day_index, day_label, task_date, start_time, end_time,
         title, description, status, planned_minutes, logged_minutes, position, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
     ).run(
       taskId,
       req.params.projectId,
-      parsed.data.dayIndex,
+      dayIndex,
       dayLabel,
+      taskDate,
       parsed.data.startTime,
       parsed.data.endTime,
       parsed.data.title,
@@ -377,7 +435,7 @@ router.patch<TaskParams>('/:taskId', (req, res) => {
 
   const current = db
     .prepare(
-      `SELECT id, project_id, day_index, day_label, start_time, end_time,
+      `SELECT id, project_id, day_index, day_label, task_date, start_time, end_time,
               title, description, status, planned_minutes, logged_minutes,
               position, updated_at
        FROM tasks
@@ -400,7 +458,29 @@ router.patch<TaskParams>('/:taskId', (req, res) => {
     validAssignees = validated;
   }
 
-  const nextDayIndex = parsed.data.dayIndex ?? current.day_index;
+  const projectStartDate = getProjectCalendarStartDate(req.params.projectId);
+  const currentTaskDate =
+    current.task_date && isValidIsoDate(current.task_date)
+      ? current.task_date
+      : addDaysIso(projectStartDate, Math.max(0, Number(current.day_index) - 1));
+
+  let nextDayIndex = current.day_index;
+  let nextTaskDate = currentTaskDate;
+  if (parsed.data.taskDate !== undefined && parsed.data.dayIndex !== undefined) {
+    nextTaskDate = parsed.data.taskDate;
+    nextDayIndex = parsed.data.dayIndex;
+  } else if (parsed.data.taskDate !== undefined) {
+    nextTaskDate = parsed.data.taskDate;
+    if (parsed.data.taskDate !== currentTaskDate) {
+      nextDayIndex = Math.max(1, diffDaysIso(parsed.data.taskDate, projectStartDate) + 1);
+    }
+  } else if (parsed.data.dayIndex !== undefined) {
+    nextDayIndex = parsed.data.dayIndex;
+    if (parsed.data.dayIndex !== current.day_index) {
+      nextTaskDate = addDaysIso(projectStartDate, Math.max(0, parsed.data.dayIndex - 1));
+    }
+  }
+
   const nextDayLabel = parsed.data.dayLabel ?? current.day_label;
   const nextStartTime = parsed.data.startTime ?? current.start_time;
   const nextEndTime = parsed.data.endTime ?? current.end_time;
@@ -414,13 +494,14 @@ router.patch<TaskParams>('/:taskId', (req, res) => {
   runInTransaction(() => {
     db.prepare(
       `UPDATE tasks
-       SET day_index = ?, day_label = ?, start_time = ?, end_time = ?,
+       SET day_index = ?, day_label = ?, task_date = ?, start_time = ?, end_time = ?,
            title = ?, description = ?, status = ?, planned_minutes = ?,
            position = ?, updated_at = ?
        WHERE id = ? AND project_id = ?`
     ).run(
       nextDayIndex,
       nextDayLabel,
+      nextTaskDate,
       nextStartTime,
       nextEndTime,
       nextTitle,

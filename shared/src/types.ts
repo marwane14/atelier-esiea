@@ -1,3 +1,5 @@
+import type { CalendarHorizon } from './calendar';
+
 export type TemplateType = 'standard' | 'esiea_sprint';
 export type ProjectRole = 'owner' | 'member';
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
@@ -76,6 +78,8 @@ export interface ProjectSummary {
   inviteCode: string;
   rseEnabled: boolean;
   journalEnabled: boolean;
+  calendarStartDate: string;
+  calendarHorizon: CalendarHorizon;
   createdBy: string;
   createdAt: string;
   role: ProjectRole;
@@ -101,6 +105,7 @@ export interface Task {
   projectId: string;
   dayIndex: number;
   dayLabel: string;
+  taskDate: string;
   startTime: string;
   endTime: string;
   title: string;
@@ -253,6 +258,8 @@ export interface ProjectExportBundle {
     templateType: TemplateType;
     rseEnabled: boolean;
     journalEnabled: boolean;
+    calendarStartDate?: string;
+    calendarHorizon?: CalendarHorizon;
     rseData: RseData;
   };
   membersSnapshot: Array<{
@@ -272,6 +279,7 @@ export interface ProjectExportBundle {
     id: string;
     dayIndex: number;
     dayLabel: string;
+    taskDate?: string;
     startTime: string;
     endTime: string;
     title: string;

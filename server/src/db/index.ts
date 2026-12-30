@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  DEFAULT_ESIEA_SPRINT_START_DATE,
+  addDaysIso,
+  getMondayOfWeekIso,
+  isValidIsoDate,
+} from '@atelier/shared';
 import { SERVER_CONFIG } from '../config';
 
 fs.mkdirSync(SERVER_CONFIG.dataDir, { recursive: true });
@@ -85,6 +91,99 @@ function ensurePinnedLinksSupportsGithub(): void {
 }
 
 ensurePinnedLinksSupportsGithub();
+
+/**
+ * Migration idempotente : ajoute calendar_start_date / calendar_horizon sur projects
+ * et task_date sur tasks, puis rétro-remplit les lignes existantes sans perte.
+ */
+function ensureCalendarSchema(): void {
+  const projectCols = db
+    .prepare('PRAGMA table_info(projects)')
+    .all() as Array<{ name: string }>;
+  const projectColNames = new Set(projectCols.map((c) => c.name));
+
+  const taskCols = db
+    .prepare('PRAGMA table_info(tasks)')
+    .all() as Array<{ name: string }>;
+  const taskColNames = new Set(taskCols.map((c) => c.name));
+
+  runInTransaction(() => {
+    if (!projectColNames.has('calendar_start_date')) {
+      db.exec('ALTER TABLE projects ADD COLUMN calendar_start_date TEXT');
+    }
+    if (!projectColNames.has('calendar_horizon')) {
+      db.exec(
+        "ALTER TABLE projects ADD COLUMN calendar_horizon TEXT NOT NULL DEFAULT 'week'"
+      );
+    }
+    if (!taskColNames.has('task_date')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN task_date TEXT');
+    }
+
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_tasks_project_date ON tasks(project_id, task_date, start_time);'
+    );
+
+    const projects = db
+      .prepare(
+        'SELECT id, template_type, created_at, calendar_start_date, calendar_horizon FROM projects'
+      )
+      .all() as Array<{
+      id: string;
+      template_type: 'standard' | 'esiea_sprint';
+      created_at: string;
+      calendar_start_date: string | null;
+      calendar_horizon: string | null;
+    }>;
+
+    const updateProject = db.prepare(
+      'UPDATE projects SET calendar_start_date = ?, calendar_horizon = ? WHERE id = ?'
+    );
+    const projectStartMap = new Map<string, string>();
+
+    for (const p of projects) {
+      let startDate = p.calendar_start_date;
+      if (!startDate || !isValidIsoDate(startDate)) {
+        if (p.template_type === 'esiea_sprint') {
+          startDate = DEFAULT_ESIEA_SPRINT_START_DATE;
+        } else {
+          const createdIso = p.created_at?.slice(0, 10) ?? '';
+          startDate = isValidIsoDate(createdIso)
+            ? getMondayOfWeekIso(createdIso)
+            : getMondayOfWeekIso(DEFAULT_ESIEA_SPRINT_START_DATE);
+        }
+      }
+
+      const horizon =
+        p.calendar_horizon === 'week' || p.calendar_horizon === 'month'
+          ? p.calendar_horizon
+          : 'week';
+
+      if (startDate !== p.calendar_start_date || horizon !== p.calendar_horizon) {
+        updateProject.run(startDate, horizon, p.id);
+      }
+      projectStartMap.set(p.id, startDate);
+    }
+
+    const tasksMissingDate = db
+      .prepare(
+        "SELECT id, project_id, day_index FROM tasks WHERE task_date IS NULL OR task_date = ''"
+      )
+      .all() as Array<{ id: string; project_id: string; day_index: number }>;
+
+    if (tasksMissingDate.length > 0) {
+      const updateTaskDate = db.prepare('UPDATE tasks SET task_date = ? WHERE id = ?');
+      for (const task of tasksMissingDate) {
+        const base =
+          projectStartMap.get(task.project_id) ?? DEFAULT_ESIEA_SPRINT_START_DATE;
+        const computed = addDaysIso(base, Math.max(0, Number(task.day_index) - 1));
+        updateTaskDate.run(computed, task.id);
+      }
+    }
+  });
+}
+
+ensureCalendarSchema();
 
 /**
  * Crée une sauvegarde cohérente à chaud de la base SQLite avec VACUUM INTO.

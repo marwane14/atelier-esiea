@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS projects (
   invite_code TEXT NOT NULL UNIQUE COLLATE NOCASE,
   rse_enabled INTEGER NOT NULL DEFAULT 0,
   journal_enabled INTEGER NOT NULL DEFAULT 0,
+  calendar_start_date TEXT NOT NULL DEFAULT '2027-01-04',
+  calendar_horizon TEXT NOT NULL DEFAULT 'week' CHECK (calendar_horizon IN ('week', 'month')),
   rse_data_json TEXT NOT NULL DEFAULT '{}',
   created_by TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   created_at TEXT NOT NULL
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   day_index INTEGER NOT NULL DEFAULT 1,
   day_label TEXT NOT NULL DEFAULT 'Jour 1',
+  task_date TEXT,
   start_time TEXT NOT NULL DEFAULT '09:00',
   end_time TEXT NOT NULL DEFAULT '10:00',
   title TEXT NOT NULL,

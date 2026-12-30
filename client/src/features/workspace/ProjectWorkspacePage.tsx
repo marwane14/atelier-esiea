@@ -642,8 +642,7 @@ export function ProjectWorkspacePage() {
 
         {activeTab === 'calendar' && (
           <CalendarTasksTab
-            projectId={project.id}
-            members={project.members}
+            project={project}
             onlineMembers={onlineMembers}
             tasks={tasks}
             currentUserId={user?.id}
@@ -654,6 +653,7 @@ export function ProjectWorkspacePage() {
               void loadTasks();
               void loadProject();
             }}
+            onProjectUpdated={setProject}
           />
         )}
 

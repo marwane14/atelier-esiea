@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import {
   APP_CONFIG,
+  DEFAULT_ESIEA_SPRINT_START_DATE,
   DEFAULT_STANDARD_RSE_DATA,
+  addDaysIso,
+  isValidIsoDate,
+  type CalendarHorizon,
   type ProjectExportBundle,
   type RseData,
 } from '@atelier/shared';
@@ -44,6 +48,8 @@ export const projectExportBundleSchema = z.object({
     templateType: z.enum(['standard', 'esiea_sprint']),
     rseEnabled: z.boolean(),
     journalEnabled: z.boolean(),
+    calendarStartDate: z.string().refine(isValidIsoDate).optional(),
+    calendarHorizon: z.enum(['week', 'month']).optional(),
     rseData: rseDataSchema.default(DEFAULT_STANDARD_RSE_DATA),
   }),
   membersSnapshot: z
@@ -73,6 +79,7 @@ export const projectExportBundleSchema = z.object({
         id: z.string(),
         dayIndex: z.number().int(),
         dayLabel: z.string(),
+        taskDate: z.string().refine(isValidIsoDate).optional(),
         startTime: z.string(),
         endTime: z.string(),
         title: z.string(),
@@ -178,7 +185,8 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
 
   const projectRow = db
     .prepare(
-      `SELECT id, name, description, template_type, rse_enabled, journal_enabled, rse_data_json
+      `SELECT id, name, description, template_type, rse_enabled, journal_enabled,
+              calendar_start_date, calendar_horizon, rse_data_json
        FROM projects WHERE id = ?`
     )
     .get(projectId) as
@@ -189,11 +197,20 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
         template_type: 'standard' | 'esiea_sprint';
         rse_enabled: number;
         journal_enabled: number;
+        calendar_start_date: string | null;
+        calendar_horizon: CalendarHorizon | null;
         rse_data_json: string;
       }
     | undefined;
 
   if (!projectRow) return null;
+
+  const calendarStartDate =
+    projectRow.calendar_start_date && isValidIsoDate(projectRow.calendar_start_date)
+      ? projectRow.calendar_start_date
+      : DEFAULT_ESIEA_SPRINT_START_DATE;
+  const calendarHorizon: CalendarHorizon =
+    projectRow.calendar_horizon === 'month' ? 'month' : 'week';
 
   const membersSnapshot = db
     .prepare(
@@ -225,14 +242,15 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
 
   const taskRows = db
     .prepare(
-      `SELECT id, day_index, day_label, start_time, end_time, title, description,
+      `SELECT id, day_index, day_label, task_date, start_time, end_time, title, description,
               status, planned_minutes, logged_minutes, position, updated_at
-       FROM tasks WHERE project_id = ? ORDER BY day_index ASC, position ASC`
+       FROM tasks WHERE project_id = ? ORDER BY COALESCE(task_date, ''), day_index ASC, position ASC`
     )
     .all(projectId) as Array<{
     id: string;
     day_index: number;
     day_label: string;
+    task_date: string | null;
     start_time: string;
     end_time: string;
     title: string;
@@ -365,6 +383,8 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
       templateType: projectRow.template_type,
       rseEnabled: projectRow.rse_enabled === 1,
       journalEnabled: projectRow.journal_enabled === 1,
+      calendarStartDate,
+      calendarHorizon,
       rseData: parseRseData(projectRow.rse_data_json),
     },
     membersSnapshot: membersSnapshot.map((m) => ({
@@ -384,6 +404,10 @@ export function exportProjectBundle(projectId: string): ProjectExportBundle | nu
       id: t.id,
       dayIndex: t.day_index,
       dayLabel: t.day_label,
+      taskDate:
+        t.task_date && isValidIsoDate(t.task_date)
+          ? t.task_date
+          : addDaysIso(calendarStartDate, Math.max(0, Number(t.day_index) - 1)),
       startTime: t.start_time,
       endTime: t.end_time,
       title: t.title,
@@ -455,13 +479,20 @@ export function importProjectBundle(
   const newProjectId = crypto.randomUUID();
   const prefix = bundle.project.templateType === 'esiea_sprint' ? 'ESIEA' : 'ATEL';
   const inviteCode = generateInviteCode(prefix);
+  const calendarStartDate =
+    bundle.project.calendarStartDate && isValidIsoDate(bundle.project.calendarStartDate)
+      ? bundle.project.calendarStartDate
+      : DEFAULT_ESIEA_SPRINT_START_DATE;
+  const calendarHorizon: CalendarHorizon =
+    bundle.project.calendarHorizon === 'month' ? 'month' : 'week';
 
   runInTransaction(() => {
     db.prepare(
       `INSERT INTO projects (
         id, name, description, template_type, invite_code,
-        rse_enabled, journal_enabled, rse_data_json, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        rse_enabled, journal_enabled, calendar_start_date, calendar_horizon,
+        rse_data_json, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       newProjectId,
       bundle.project.name,
@@ -470,6 +501,8 @@ export function importProjectBundle(
       inviteCode,
       bundle.project.rseEnabled ? 1 : 0,
       bundle.project.journalEnabled ? 1 : 0,
+      calendarStartDate,
+      calendarHorizon,
       JSON.stringify(bundle.project.rseData),
       ownerUserId,
       now
@@ -498,9 +531,9 @@ export function importProjectBundle(
     const taskIdMap = new Map<string, string>();
     const insertTask = db.prepare(
       `INSERT INTO tasks (
-        id, project_id, day_index, day_label, start_time, end_time,
+        id, project_id, day_index, day_label, task_date, start_time, end_time,
         title, description, status, planned_minutes, logged_minutes, position, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const insertTaskAssignee = db.prepare(
       `INSERT INTO task_assignees (task_id, user_id) VALUES (?, ?)`
@@ -508,11 +541,16 @@ export function importProjectBundle(
     for (const task of bundle.tasks) {
       const newTaskId = crypto.randomUUID();
       taskIdMap.set(task.id, newTaskId);
+      const taskDate =
+        task.taskDate && isValidIsoDate(task.taskDate)
+          ? task.taskDate
+          : addDaysIso(calendarStartDate, Math.max(0, Number(task.dayIndex) - 1));
       insertTask.run(
         newTaskId,
         newProjectId,
         task.dayIndex,
         task.dayLabel,
+        taskDate,
         task.startTime,
         task.endTime,
         task.title,
